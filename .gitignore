@@ -1,0 +1,124 @@
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+pip-wheel-metadata/
+
+# Test / coverage / lint caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.ruff_cache/
+.pyre/
+hypothesis/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# =========================
+# Environment / secrets
+# =========================
+.env
+.env.*
+!.env.example
+
+# Common secret/config files
+secrets/
+credentials.json
+service_account.json
+
+# =========================
+# Hugging Face / ML caches
+# =========================
+# Hugging Face cache directories, if configured inside the repo
+.huggingface/
+hf_cache/
+huggingface_cache/
+
+# PyTorch / model framework caches
+torch_cache/
+wandb/
+mlruns/
+lightning_logs/
+ray_results/
+
+# Downloaded/trained model artifacts and checkpoints
+checkpoints/
+checkpoints*/
+models/
+model_outputs/
+outputs/
+artifacts/
+runs/
+logs/
+
+# Common large model/data file formats
+*.ckpt
+*.pth
+*.pt
+*.safetensors
+*.bin
+*.onnx
+*.h5
+*.hdf5
+*.pb
+*.tflite
+
+# =========================
+# Data
+# =========================
+data/*
+datasets/
+cache/
+tmp/
+temp/
+
+# Optionally keep directory structure / documentation:
+# !data/.gitkeep
+!data/README.md
+
+# =========================
+# macOS
+# =========================
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Finder / volume metadata
+.Spotlight-V100
+.Trashes
+.fseventsd
+
+# =========================
+# Editors / IDEs
+# =========================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Keep shared VS Code settings if desired:
+# !.vscode/settings.json
+# !.vscode/extensions.json
+# !.vscode/launch.json
