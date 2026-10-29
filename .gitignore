@@ -71,7 +71,7 @@ artifacts/
 runs/
 logs/
 /src/data/data/
-
+/src/data_retreival/data/
 # Common large model/data file formats
 *.ckpt
 *.pth
