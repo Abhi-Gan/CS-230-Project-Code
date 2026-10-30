@@ -22,6 +22,11 @@ Helpers:
   First download it into `data/raw/ref/` from
   www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_tract_500k.zip
 
+- `tract_geo.py`: tract lookups. `--summary` (counts and features), `--point LAT,LON`
+  (which tract contains a point), `--geoid` (one tract's data, its representative
+  point, and its nearest and adjacent tracts). Needs the A6 file in `data/raw/ref/`.
+
+
 
 ## Headline-variable selection (U1)
 
@@ -41,3 +46,4 @@ Moran's I with 8 nearest neighbors, tertiles over survivors; 7 picks per family,
 round-robin across tertiles, at most 2 per table, never a subtotal with one of its
 own cells. Ties break by variable ID, so reruns give identical results. The reasons
 for each choice are in U1 of the unaddressed-decisions notes.
+
