@@ -9,7 +9,7 @@ Setup (pip only; conda's pyarrow build is currently broken):
 Build the national tract files (first run ~30–90 min; later runs use the cache):
 
     export CENSUS_API_KEY=your_key   # free: api.census.gov/data/key_signup.html
-    cd src/data_retreival
+    cd src/data_retrieval
     python acs_national.py
 
 Outputs go to `data/processed/` (not in Git; shared on Drive):
