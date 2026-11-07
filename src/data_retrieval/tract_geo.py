@@ -9,9 +9,9 @@ Answers four questions, using the files the pipeline already built:
   4. Which tracts are near a tract (nearest by distance, or sharing a border)?
 
 Inputs (in data/, next to this script):
-  processed/acs_tracts_all.parquet    tract data and representative points (C1)
-  processed/variables.csv             variable metadata (C2)
-  raw/ref/cb_2024_us_tract_500k.zip   tract polygons (A6), for questions 3 and 4
+  processed/ACS/acs_tracts_all.parquet    tract data and representative points (C1)
+  processed/ACS/variables.csv             variable metadata (C2)
+  raw/ref/cb_2024_us_tract_500k.zip       tract polygons (A6), for questions 3 and 4
 
 Command line (coordinates are LATITUDE first, as for MIND):
   python tract_geo.py --summary
@@ -48,7 +48,7 @@ class TractGeo:
     @cached_property
     def tracts(self) -> pd.DataFrame:
         """Every tract (all file), one row each, indexed by GEOID."""
-        df = pd.read_parquet(self.data_dir / "processed/acs_tracts_all.parquet")
+        df = pd.read_parquet(self.data_dir / "processed/ACS/acs_tracts_all.parquet")
         return df.set_index("GEOID")
 
     def tract(self, geoid: str) -> pd.Series:
@@ -57,7 +57,7 @@ class TractGeo:
     # 2. Features -----------------------------------------------------------
     @cached_property
     def variables(self) -> pd.DataFrame:
-        return pd.read_csv(self.data_dir / "processed/variables.csv",
+        return pd.read_csv(self.data_dir / "processed/ACS/variables.csv",
                            dtype={"variable_id": str, "table": str})
 
     # 3. Coordinates --------------------------------------------------------

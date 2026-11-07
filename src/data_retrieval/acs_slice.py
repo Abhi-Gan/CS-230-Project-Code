@@ -10,6 +10,8 @@ Pull -> clean -> rates with SEs -> outputs (inventory C1, C2), plus a report:
     <out>/slice_report_<state>.txt             sanity checks (tract counts, columns
                                                per table, sentinels, leaf sums, ...)
 
+Default --out-dir is data/processed/ACS (national build: data/processed/ACS/states/).
+
 Exclusion rule (provisional): a tract is excluded from the filtered file if it
 has zero land area (water-only), ACS population below --min-pop (default 50), or
 a 98xx special-land-use tract code (parks, airports, military installations,
@@ -409,7 +411,7 @@ def build_parser(description=__doc__):
     ap = argparse.ArgumentParser(description=description,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--raw-dir", default="data/raw")
-    ap.add_argument("--out-dir", default="data/processed")
+    ap.add_argument("--out-dir", default="data/processed/ACS")
     ap.add_argument("--key", default=os.environ.get("CENSUS_API_KEY"))
     ap.add_argument("--min-pop", type=float, default=50,
                     help="exclusion threshold on ACS population (provisional; default 50)")

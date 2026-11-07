@@ -25,7 +25,8 @@ Usage:
     # code test only (writes to selection_dryrun/, marked DO NOT USE)
     python select_variables.py --dry-run --only-states 06,48 --test-states 48
 
-Outputs (in --out-dir, default data/selection/; DRY RUN goes to data/selection_dryrun/):
+Outputs (in --out-dir, default data/processed/selection/; DRY RUN goes to
+data/processed/selection_dryrun/):
     candidates.csv            every candidate, its statistics and the rule that dropped it
     headline_variables.csv    the selected headline variables
     selection_report.txt      parameters, counts per rule and family, picks
@@ -116,8 +117,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--test-states", required=True,
                     help="locked test states: comma-separated FIPS codes, or a file of them")
-    ap.add_argument("--tracts", default=str(HERE / "data/processed/acs_tracts_filtered.parquet"))
-    ap.add_argument("--variables", default=str(HERE / "data/processed/variables.csv"))
+    ap.add_argument("--tracts", default=str(HERE / "data/processed/ACS/acs_tracts_filtered.parquet"))
+    ap.add_argument("--variables", default=str(HERE / "data/processed/ACS/variables.csv"))
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--max-missing", type=float, default=0.05)
     ap.add_argument("--min-reliability", type=float, default=0.7)
@@ -138,7 +139,7 @@ def main():
     if args.write_variables and args.dry_run:
         sys.exit("--write-variables cannot be used with --dry-run.")
     out = Path(args.out_dir) if args.out_dir else \
-        HERE / ("data/selection_dryrun" if args.dry_run else "data/selection")
+        HERE / ("data/processed/selection_dryrun" if args.dry_run else "data/processed/selection")
     out.mkdir(parents=True, exist_ok=True)
 
     test_states = parse_states(args.test_states)

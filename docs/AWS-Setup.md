@@ -1,0 +1,126 @@
+# AWS Setup
+We will use AWS for running training jobs and storing preprocessed data (`data/README.md`).
+
+This setup makes some modifications to the [suggested setup from Ed](https://docs.google.com/document/d/1VaSA4zlzKftwRTF6uFVVi7tIYKcM5ND72wALlWN-Dsw/edit?tab=t.0) for ease-of-use.
+
+
+## Account Organization
+Abhinav created a new AWS root user account for this project. From this account, he created an IAM user which all 3 of us can freely log in as (has most, but not all admin permissions that the root user account has). 
+
+We will use the IAM user credentials to sign into the AWS console, and authenticate ourselves for AWS commands run via bash.
+
+## Logging into the AWS Console
+We sign in as the IAM user with arn `arn:aws:iam::290303514171:user/cs-230-main` ([source](https://github.com/Abhi-Gan/CS-230-Project-Code/issues/5#issuecomment-6510375122)).
+
+```
+Account ID: 290303514171
+IAM username: cs-230-main
+Password: Ask Abhi
+```
+<img src="../docs-assets/aws-login.png" alt="Description" width="200">
+
+From here you can use the search bar to find services like S3 and EC2.
+
+## Local CLI Access: (For commands outside of EC2)
+
+Say you are on your laptop and want to run an AWS command. You need to authenticate yourself with the IAM role.
+
+1. (One-Time)  If you haven't already, create a new profile for this account
+```
+aws configure --profile cs230
+```
+- You'll be prompted to input the credentials (user / password)
+
+2. Verify the above command worked with the following:
+```
+aws sts get-caller-identity --profile cs230
+```
+Expected output:
+```
+{
+    "UserId": "AIDAUHF3QCY5SR6IDCVDT",
+    "Account": "290303514171",
+    "Arn": "arn:aws:iam::290303514171:user/cs-230-main"
+}
+```
+
+Now, on future AWS commands you can use the flag `--profile cs230` to specify the command is associated with this AWS profile:
+```bash
+# ex: copying data to S3 with the cs230 account:
+aws s3 cp data/processed/variables.csv s3://cs-230-data/processed/ --profile cs230
+```
+
+Note: we don't need this authentication setup when running commands from EC2, if the instance is configured properly.
+
+## Setting up a new EC2 Instance
+
+Region: **US West (Oregon) / us-west-2** — our GPU quota request and account setup are scoped there.
+
+1. Log into the AWS Console as `cs-230-main` and switch the region selector (top right) to **US West (Oregon)**.
+2. EC2 → **Launch instance**.
+   - AMI: Amazon Linux 2023 for quick tests, or the Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04) for real GPU training.
+    <img src="../docs-assets/ami-selection.png" alt="Description" width="800">
+   - Instance type: `t3.micro` for testing, `g4dn.xlarge` for real training (needs the GPU quota increase approved first — see Ed's AWS guide, Section 1).
+
+   - Key pair: use/create `cs230` (RSA, `.pem`).
+
+   - Security group: inbound SSH (port 22), source "Anywhere".
+
+    <!-- <img src="../docs-assets/network-settings.png" alt="Description" width="800"> -->
+
+   - Under **Advanced details → IAM instance profile**, select `ec2-s3-access`. Don't skip this — without it, any `aws s3` command on the instance fails with `Unable to locate credentials`.
+   <img src="../docs-assets/iam-instance-profile.png" alt="Description" width="800">
+
+3. Wait until the state is "Running" and status checks pass, then connect
+<img src="../docs-assets/connect-instance.png" alt="Description" width="800">
+
+4. Run the one-time environment setup:
+   ```bash
+   # env setup
+   sudo dnf install -y git tmux python3.14
+   # install repo - requires git login
+   git clone https://github.com/Abhi-Gan/CS-230-Project-Code.git
+   # setup virtual environment
+   cd CS-230-Project-Code
+   python3.14 -m venv .venv && source .venv/bin/activate
+   # install python dependencies
+   pip install --upgrade pip
+   pip install -r requirements.txt
+   ```
+   - `git clone` on this private repo prompts for a username + password — use a GitHub [fine-grained personal access token](https://github.com/settings/personal-access-tokens) (Contents: Read-only, scoped to just this repo) as the password, not your actual GitHub password.
+   - `requirements.txt` pins `geopandas==1.2.0`, which needs Python ≥3.11 — that's why we use `python3.14` above instead of the system default `python3`.
+
+5. Pull the dataset down from S3 (not Drive — see `data/README.md`):
+   ```
+   aws s3 cp s3://cs-230-data/processed/ data/processed/ --recursive
+   ```
+   - As per set up, the EC2 instance already has permissions for s3 commands so you don't need to specially authenticate
+
+
+We looked at EC2 Launch Templates to bake the AMI/instance type/key pair/security group/IAM role into a reusable preset, but decided the manual steps above are simple enough for now, given the team's size and timeline — not worth the extra moving part.
+
+## Running a Job on an EC2 Instance
+Via the console, connect to an existing EC2 instance.
+We assume the setup in step 4 of the previous section has already been completed.
+
+1. Download any new changes to the code.
+```
+cd CS-230-Project-Code
+git fetch origin main && git origin pull
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+2. (*Under revision*) Run jobs inside `tmux` so they survive a dropped connection, chaining the result upload and shutdown onto the end so the instance stops itself regardless of success or failure:
+   ```bash
+   tmux new -s train
+
+   python3 src/train.py \
+     && aws s3 cp checkpoints/ s3://cs-230-data/runs/$(date +%Y%m%d-%H%M)/ --recursive \
+     ; sudo shutdown -h now # 
+   ```
+   Detach with `Ctrl-b` then `d`; reattach later with `tmux attach -t train`.
+
+2. Confirm it actually stopped — the EC2 console should show "stopped" a minute or two after the job ends. Stopping halts compute billing; the EBS volume keeps billing a small amount until you `Terminate` — only terminate once everything you need is already pushed to S3.
+<img src="../docs-assets/stop-instance.png" alt="Description" width="800">
