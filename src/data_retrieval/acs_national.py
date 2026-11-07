@@ -3,7 +3,7 @@
 acs_national.py -- run the ACS slice for all 48 contiguous states + DC and
 combine the results into national files.
 
-Outputs (in --out-dir, default data/processed):
+Outputs (in --out-dir, default data/processed/ACS):
     states/acs_tracts_all_<state>.parquet       per-state files (same as the slice)
     states/acs_tracts_filtered_<state>.parquet
     states/slice_report_<state>.txt, states/slice_summary_<state>.json
@@ -11,6 +11,7 @@ Outputs (in --out-dir, default data/processed):
     acs_tracts_filtered.parquet                 excluded tracts removed (C1)
     variables.csv                               one row per variable (C2)
     national_report.txt                         checks across all states
+    BUILD_INFO.txt                              build date, settings, provisional caveats
 
 Run (needs acs_slice.py in the same folder, a Census API key, and pyarrow):
     export CENSUS_API_KEY=your_key
@@ -29,6 +30,7 @@ import shutil
 import sys
 import time
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -140,6 +142,22 @@ def national_report(summaries: dict, all_df, filt_df, args, out: Path) -> str:
     return "\n".join(r)
 
 
+def build_info(args: argparse.Namespace) -> str:
+    """Short build manifest written alongside the data, so anyone opening the
+    folder knows how it was built without digging into git history."""
+    tbd_tables = sorted(t for t, (_, fam) in S.TABLES.items() if "TBD" in fam)
+    lines = [
+        f"Built: {datetime.now():%m/%d/%Y} with acs_national.py",
+        f"Settings: min-pop {int(args.min_pop)}, "
+        f"98xx tracts {'kept' if args.keep_98xx else 'excluded'}, "
+        f"families {'PROVISIONAL (' + ', '.join(tbd_tables) + ')' if tbd_tables else 'locked'}",
+    ]
+    if tbd_tables:
+        lines.append("Will be rebuilt once the team fixes families and the exclusion threshold.")
+    lines.append('GEOID and other codes are strings; read tract_points.csv with dtype={"GEOID": str}.')
+    return "\n".join(lines)
+
+
 def main():
     ap = S.build_parser(description=__doc__)
     ap.add_argument("--states", default="all",
@@ -219,6 +237,7 @@ def main():
 
     text = national_report(summaries, all_df, filt_df, args, out)
     (out / "national_report.txt").write_text(text + "\n")
+    (out / "BUILD_INFO.txt").write_text(build_info(args) + "\n")
     print("\n" + text)
 
 
