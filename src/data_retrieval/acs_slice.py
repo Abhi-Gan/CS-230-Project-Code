@@ -9,8 +9,18 @@ Pull -> clean -> rates with SEs -> outputs (inventory C1, C2), plus a report:
     <out>/variables.csv                        one row per variable (C2)
     <out>/slice_report_<state>.txt             sanity checks (tract counts, columns
                                                per table, sentinels, leaf sums, ...)
+    <out>/slice_summary_<state>.json           the same checks, machine-readable, plus
+                                               the settings the state was built with
+                                               and a hash of variables.csv; acs_national.py
+                                               uses these to tell up-to-date states from
+                                               stale ones. Written last and deleted when a
+                                               run starts, so it exists only for a state
+                                               whose last build finished.
 
-Default --out-dir is data/processed/ACS (national build: data/processed/ACS/states/).
+Default --out-dir when run on its own: data/scratch/acs_slice. A one-state test never
+touches data/processed/ACS, whose national files (including variables.csv) other
+scripts read, and writing there directly is refused. acs_national.py writes its
+per-state files to data/processed/ACS/states/.
 
 Exclusion rule (provisional): a tract is excluded from the filtered file if it
 has zero land area (water-only), ACS population below --min-pop (default 50), or
@@ -33,6 +43,7 @@ Use --refresh to re-download.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -140,6 +151,12 @@ REGIONS = {  # state FIPS -> (region, division); 48 contiguous states + DC
 }
 
 VAR_RE = re.compile(r"^([A-Z]\d{5})_(\d{3})(E|M|EA|MA)$")
+
+# Hash of this file as loaded, so a build records the code that actually ran even if
+# the file is edited mid-run. Line endings are normalized so a Windows (CRLF) checkout
+# hashes the same as a Mac/Linux one.
+SOURCE_SHA256 = hashlib.sha256(
+    Path(__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
 
 
 # --------------------------------------------------------------------------
@@ -409,6 +426,32 @@ def first_n(items, n=10):
     return ", ".join(items[:n]) + (" ..." if len(items) > n else "")
 
 
+def build_settings(args) -> dict:
+    """Everything that changes what run_state() writes for a state.
+
+    Stored in slice_summary_<state>.json, so acs_national.py can tell an
+    up-to-date state from a stale one instead of trusting that the files exist.
+    The source hash means any edit to this file (TABLES families, cleaning
+    rules, even a comment) marks every state stale; rebuilding is cheap because
+    downloads are cached. Not covered: the downloaded data itself (use --refresh)
+    and library versions (rebuild with --rebuild after upgrading pandas or numpy).
+    Never includes the API key.
+    """
+    return {
+        "acs_year": ACS_YEAR,
+        "min_pop": float(args.min_pop),
+        "keep_98xx": bool(args.keep_98xx),
+        "format": "csv.gz" if getattr(args, "csv", False) else "parquet",
+        "tables": {t: list(TABLES[t]) for t in sorted(args.tables)},  # table -> [kind, family]
+        "acs_slice_sha256": SOURCE_SHA256,
+    }
+
+
+def settings_id(settings: dict) -> str:
+    """Short, stable ID for a settings record (printed by acs_national.py and in BUILD_INFO.txt)."""
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:12]
+
+
 def build_parser(description=__doc__):
     ap = argparse.ArgumentParser(description=description,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -420,7 +463,9 @@ def build_parser(description=__doc__):
     ap.add_argument("--keep-98xx", action="store_true",
                     help="do not exclude 98xx special-land-use tracts (default: exclude)")
     ap.add_argument("--tables", default=None, help="comma-separated subset of tables")
-    ap.add_argument("--refresh", action="store_true", help="ignore cached downloads")
+    ap.add_argument("--refresh", action="store_true",
+                    help="re-download instead of using the cache "
+                         "(in acs_national.py, also rebuilds every requested state)")
     return ap
 
 
@@ -444,7 +489,10 @@ def clean_key(key):
 
 
 def resolve_tables(arg):
-    tables = list(TABLES) if not arg else [t.strip() for t in arg.split(",")]
+    # dict.fromkeys drops repeats (keeping order): a repeated table would otherwise be
+    # processed twice and duplicate its rows in variables.csv
+    tables = list(TABLES) if not arg else list(dict.fromkeys(
+        t.strip() for t in arg.split(",") if t.strip()))
     unknown = [t for t in tables if t not in TABLES]
     if unknown:
         sys.exit(f"Unknown tables: {unknown}")
@@ -459,7 +507,15 @@ def main():
     ap.add_argument("--state", default="06", help="2-digit state FIPS (default 06)")
     ap.add_argument("--csv", action="store_true",
                     help="write gzipped CSV instead of parquet (stopgap when pyarrow is broken)")
+    # Run on its own, write to a scratch folder: the shared default (data/processed/ACS) holds
+    # the national files, and this script's variables.csv would overwrite the national one.
+    shared = Path(ap.get_default("out_dir")).resolve()
+    ap.set_defaults(out_dir=str(REPO_ROOT / "data/scratch/acs_slice"))
     args = ap.parse_args()
+    if Path(args.out_dir).resolve() == shared:
+        sys.exit(f"Refusing to write a one-state slice into {shared}: its variables.csv would "
+                 "replace the national one. Use the default (data/scratch/acs_slice), another "
+                 "--out-dir, or acs_national.py for the national files.")
     if not args.csv:
         check_pyarrow()
     state = args.state.zfill(2)
@@ -475,6 +531,10 @@ def run_state(state, args, quiet=False):
     keep_98xx, tables (list), refresh, csv. Returns a JSON-ready summary."""
     raw, out = Path(args.raw_dir), Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    # The summary is written last. Removing the old one first means that if this run
+    # stops partway (error, Ctrl-C), no summary describes the half-written files, and
+    # acs_national.py rebuilds the state next time instead of trusting stale settings.
+    (out / f"slice_summary_{state}.json").unlink(missing_ok=True)
     tables = args.tables
     log = (lambda *a, **k: None) if quiet else print
 
@@ -785,6 +845,8 @@ def run_state(state, args, quiet=False):
         "points_outside_box": int(bad.sum()),
         "filtered_without_point": int((kept["point_source"] == "none").sum()),
         "ct_notes": ct_notes,
+        "settings": build_settings(args),
+        "variables_sha256": hashlib.sha256(var_path.read_bytes()).hexdigest(),
         "outputs": {"all": str(all_path), "filtered": str(filtered_path),
                     "variables": str(var_path)},
     }

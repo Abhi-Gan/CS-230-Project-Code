@@ -17,6 +17,8 @@ The data folder is organized into the following subfolders:
   - `selection/` - U1 headline-variable selection output (`select_variables.py`'s default `--out-dir`)
   - `mind_embeddings/` - cached MIND output: one embedding per tract
   - `splits/` - train/valid/test split assignment (reserved; not yet populated)
+- `scratch/` - local test output (e.g. `acs_slice.py` run on its own); not part of the
+  pipeline and not uploaded to S3
 - `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root [`README.md`](../README.md))
 
 
@@ -35,15 +37,26 @@ All scripts live in `src/data_retrieval/`. Run them in this order:
 | Order | Script | Reads | Writes |
 |---|---|---|---|
 | 1 | `acs_national.py` | Census API (needs `CENSUS_API_KEY`) | `processed/ACS/acs_tracts_all.parquet`, `acs_tracts_filtered.parquet`, `variables.csv`, `national_report.txt`, `BUILD_INFO.txt` |
-| 2 | `tract_points.py` | `processed/ACS/acs_tracts_all.parquet` | `processed/ACS/tract_points.csv` (GEOID, lat, lon — for the MIND cache) |
-| 3 | `build_mind_cache.py` | `processed/ACS/tract_points.csv`; MIND weights in `mind_weights/` (downloaded automatically from Hugging Face if missing) | `processed/mind_embeddings/mind_cache.npz` (GEOID + float16 3072-d embedding per tract), `mind_cache_report.txt` |
-| 4 *(optional)* | `check_cb_tracts.py` | `processed/ACS/acs_tracts_all.parquet`, `raw/ref/cb_2024_us_tract_500k.zip` (download manually first) | nothing — prints a validation report only |
-| 5 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `processed/ACS/variables.csv` | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
+| 2 | `tract_points.py` | `processed/ACS/acs_tracts_all.parquet` | `processed/ACS/tract_points.csv` (GEOID, lat, lon, point_source, exclude — for the MIND cache) |
+| 3 *(optional)* | `check_cb_tracts.py` | `processed/ACS/acs_tracts_all.parquet`, `raw/ref/cb_2024_us_tract_500k.zip` (download manually first) | nothing — prints a validation report only |
+| 4 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `processed/ACS/variables.csv` | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
 | — *(lookup helper, not part of the build)* | `tract_geo.py` | `processed/ACS/acs_tracts_all.parquet`, `variables.csv`, `raw/ref/cb_2024_us_tract_500k.zip` | nothing — prints answers to `--summary` / `--point` / `--geoid` queries |
+
+After any rebuild by `acs_national.py` (families, exclusion settings or code changed),
+rerun steps 2 and 4: `tract_points.csv` and the selection outputs are built from the
+national files and are not updated automatically. `acs_national.py --check` shows what
+a rebuild would do; see [`src/data_retrieval/README.md`](../src/data_retrieval/README.md#rebuilding).
+A subset run (`--states` or `--tables`) never changes the national files, so the files
+here only ever come from a complete build (all 49 states, every table in `TABLES`).
 
 `acs_slice.py` is the single-state engine `acs_national.py` calls internally for each
 of the 48 states + DC; you generally don't run it directly except to test one state
 (`python acs_slice.py --state 06`).
+Run that way, it writes to `data/scratch/acs_slice/` and refuses `processed/ACS/`, so a
+one-state test never replaces the national `variables.csv`.
+
+`mind_embeddings/` has no script yet — running MIND over `tract_points.csv` to build
+the cache is still TODO.
 
 ## Upload to Cloud (S3)
 To upload a folder from terminal to S3, run the following commands:
