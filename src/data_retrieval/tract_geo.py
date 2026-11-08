@@ -8,7 +8,7 @@ Answers four questions, using the files the pipeline already built:
   3. Which tract contains a coordinate? What is a tract's representative point?
   4. Which tracts are near a tract (nearest by distance, or sharing a border)?
 
-Inputs (in data/, next to this script):
+Inputs (in data/ at the repo root):
   processed/ACS/acs_tracts_all.parquet    tract data and representative points (C1)
   processed/ACS/variables.csv             variable metadata (C2)
   raw/ref/cb_2024_us_tract_500k.zip       tract polygons (A6), for questions 3 and 4
@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[2]  # src/data_retrieval -> src -> repo root
 EARTH_KM = 6371.0
 
 

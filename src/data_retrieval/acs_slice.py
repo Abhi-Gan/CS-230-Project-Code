@@ -45,6 +45,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+REPO_ROOT = Path(__file__).resolve().parents[2]  # src/data_retrieval -> src -> repo root
+
 # --------------------------------------------------------------------------
 # Configuration
 # --------------------------------------------------------------------------
@@ -410,8 +412,8 @@ def first_n(items, n=10):
 def build_parser(description=__doc__):
     ap = argparse.ArgumentParser(description=description,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--raw-dir", default="data/raw")
-    ap.add_argument("--out-dir", default="data/processed/ACS")
+    ap.add_argument("--raw-dir", default=str(REPO_ROOT / "data/raw"))
+    ap.add_argument("--out-dir", default=str(REPO_ROOT / "data/processed/ACS"))
     ap.add_argument("--key", default=os.environ.get("CENSUS_API_KEY"))
     ap.add_argument("--min-pop", type=float, default=50,
                     help="exclusion threshold on ACS population (provisional; default 50)")
