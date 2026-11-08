@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Runs the full POC: download data from S3, train, upload results back to S3.
+# Runs the POC: download a small dataset from S3, train, upload results back
+# to S3. Deliberately small/fast (sklearn's diabetes dataset, staged in S3 by
+# generate_upload_dataset.py) -- the point is proving the S3 + training + checkpoint +
+# upload mechanics work end to end, not real data or model quality. Real
+# training will need its own download step for the actual (large) ACS
+# dataset once that's ready.
+#
 # Upload always runs, even if training fails, so a failed run's error.txt
 # still makes it to S3 before anything happens to the instance -- important
 # if you're chaining a stop/terminate onto this (see below), since that
@@ -14,7 +20,7 @@ set -uo pipefail  # no -e: we need to reach the upload step even if training fai
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-"$HERE/download_data.sh" || exit 1  # nothing to train or upload if this fails
+"$HERE/download_poc_data.sh" || exit 1  # nothing to train or upload if this fails
 
 python3 "$HERE/train.py"
 train_status=$?

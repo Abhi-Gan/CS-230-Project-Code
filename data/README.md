@@ -17,6 +17,7 @@ The data folder is organized into the following subfolders:
   - `selection/` - U1 headline-variable selection output (`select_variables.py`'s default `--out-dir`)
   - `mind_embeddings/` - cached MIND output: one embedding per tract
   - `splits/` - train/valid/test split assignment (reserved; not yet populated)
+- `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root `README.md`)
 
 
 ## Download from S3
