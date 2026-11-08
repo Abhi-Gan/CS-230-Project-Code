@@ -86,9 +86,12 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
    # install python dependencies
    pip install --upgrade pip
    pip install -r requirements.txt
+   # on a GPU instance (g4dn.xlarge) only -- adds CUDA/cuDNN (several GB)
+   pip install -r requirements-gpu.txt
    ```
    - `git clone` on this private repo prompts for a username + password — use a GitHub [fine-grained personal access token](https://github.com/settings/personal-access-tokens) (Contents: Read-only, scoped to just this repo) as the password, not your actual GitHub password.
    - `requirements.txt` pins `geopandas==1.2.0`, which needs Python ≥3.11 — that's why we use `python3.14` above instead of the system default `python3`.
+   - Skip `requirements-gpu.txt` on a `t3.micro` or anything without an NVIDIA GPU — there's no pip marker for "has a GPU", so this can't be automatic, and installing it anyway just wastes bandwidth and disk space (this is also what causes `/tmp` to fill up and large downloads to fail partway through, since `/tmp` is a small RAM-backed filesystem; if you need more working space on a GPU instance, set `export TMPDIR=~/tmp` after `mkdir -p ~/tmp` first).
 
 5. Pull the dataset down from S3 (not Drive — see `data/README.md`):
    ```
@@ -110,6 +113,8 @@ We assume the setup in step 4 of the previous section has already been completed
    source .venv/bin/activate
    pip install --upgrade pip
    pip install -r requirements.txt
+   # on a GPU instance (g4dn.xlarge) only -- adds CUDA/cuDNN (several GB)
+   pip install -r requirements-gpu.txt
    ```
 
 2. Run the job inside `tmux` so it survives a dropped connection, chaining a
