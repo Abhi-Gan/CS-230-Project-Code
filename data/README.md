@@ -4,7 +4,7 @@ Data isn't committed to GitHub. Instead, we will [load data on S3](https://githu
 
 The training data exists on S3 at `s3://cs-230-data/processed/`
 
-Note: if you are running AWS commands on your laptop instead of through an EC2 instance itself, you will need to authenticate your credentials. For more information on AWS Setup see `docs/AWS-Setup.md`.
+Note: if you are running AWS commands on your laptop instead of through an EC2 instance itself, you will need to authenticate your credentials. For more information on AWS Setup see [`docs/AWS-Setup.md`](../docs/AWS-Setup.md).
 
 ## Data Organization
 The data folder is organized into the following subfolders:
@@ -17,7 +17,7 @@ The data folder is organized into the following subfolders:
   - `selection/` - U1 headline-variable selection output (`select_variables.py`'s default `--out-dir`)
   - `mind_embeddings/` - cached MIND output: one embedding per tract
   - `splits/` - train/valid/test split assignment (reserved; not yet populated)
-- `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root `README.md`)
+- `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root [`README.md`](../README.md))
 
 
 ## Download from S3

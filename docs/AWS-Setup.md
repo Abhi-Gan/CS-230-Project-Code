@@ -1,5 +1,5 @@
 # AWS Setup
-We will use AWS for running training jobs and storing preprocessed data (`data/README.md`).
+We will use AWS for running training jobs and storing preprocessed data ([`data/README.md`](../data/README.md)).
 
 This setup makes some modifications to the [suggested setup from Ed](https://docs.google.com/document/d/1VaSA4zlzKftwRTF6uFVVi7tIYKcM5ND72wALlWN-Dsw/edit?tab=t.0) for ease-of-use.
 
@@ -93,7 +93,7 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
    - `requirements.txt` pins `geopandas==1.2.0`, which needs Python ≥3.11 — that's why we use `python3.14` above instead of the system default `python3`.
    - Skip `requirements-gpu.txt` on a `t3.micro` or anything without an NVIDIA GPU — there's no pip marker for "has a GPU", so this can't be automatic, and installing it anyway just wastes bandwidth and disk space (this is also what causes `/tmp` to fill up and large downloads to fail partway through, since `/tmp` is a small RAM-backed filesystem; if you need more working space on a GPU instance, set `export TMPDIR=~/tmp` after `mkdir -p ~/tmp` first).
 
-5. Pull the dataset down from S3 (not Drive — see `data/README.md`):
+5. Pull the dataset down from S3 (not Drive — see [`data/README.md`](../data/README.md#download-from-s3)):
    ```
    aws s3 cp s3://cs-230-data/processed/ data/processed/ --recursive
    ```
@@ -103,8 +103,7 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
 We looked at EC2 Launch Templates to bake the AMI/instance type/key pair/security group/IAM role into a reusable preset, but decided the manual steps above are simple enough for now, given the team's size and timeline — not worth the extra moving part.
 
 ## Running a Job on an EC2 Instance
-Via the console, connect to an existing EC2 instance. Make sure to select an instance that meets the hardware requirements of your job.
-We assume the setup in step 4 of the previous section has already been completed.
+Via the console, connect to an existing EC2 instance. Make sure to select an instance that meets the hardware requirements of your job. Assume the setup in step 4 of the previous section has already been completed.
 
 1. If necessary, download any new changes to the code and dependencies:
    ```bash
@@ -119,8 +118,7 @@ We assume the setup in step 4 of the previous section has already been completed
 
 2. Run the job inside `tmux` so it survives a dropped connection, chaining a
    shutdown onto the end with `;` (not `&&`) so the instance stops itself
-   regardless of success or failure. For the proof-of-concept pipeline
-   (`src/poc/` — see the root README for what it does):
+   regardless of success or failure. To run the [proof-of-concept pipeline](../README.md#proof-of-concept) for what it does):
    ```bash
    tmux new -s poc
    src/poc/run_poc.sh ; sudo shutdown -h now

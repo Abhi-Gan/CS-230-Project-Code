@@ -25,13 +25,14 @@ docs/              - design notes, experiment logs, docs/ai-usage-tracker.md
    ```
    pip install -r requirements.txt
    ```
-4. `data/` is gitignored (except `data/README.md`) so large files don't get committed. If you need the MIND model weights, download them yourself (see `src/test_mind_usage.ipynb` for the exact download + inference snippet). See `data/README.md` for information about the data generation/upload process.
+4. `data/` is gitignored (except `data/README.md`) so large files don't get committed. If you need the MIND model weights, download them yourself (see [`src/test_mind_usage.ipynb`](src/test_mind_usage.ipynb) for the exact download + inference snippet). See [`data/README.md`](data/README.md) for information about the data generation/upload process.
 
 If you add new packages, regenerate `requirements.txt` with `pip freeze > requirements.txt` before committing, so everyone's venv stays in sync.
 
 ## Running a Job on the Cloud (Training)
-See the sections "Logging into the AWS Console" and "Running a Job on an EC2
-Instance" in `docs/AWS-Setup.md` for the full EC2 setup process.
+See the sections [Logging into the AWS Console](docs/AWS-Setup.md#logging-into-the-aws-console)
+and [Running a Job on an EC2 Instance](docs/AWS-Setup.md#running-a-job-on-an-ec2-instance)
+in `docs/AWS-Setup.md` for the full EC2 setup process.
 
 ### Proof of concept
 `src/poc/` is a lightweight pipeline for testing the EC2 + S3 mechanics, and simple training via TensorFlow. It will: download a small
@@ -43,14 +44,14 @@ runs all three in sequence.
 The POC dataset (sklearn's standard `diabetes` regression dataset) is staged
 in S3 by `src/poc/generate_upload_dataset.py`. This is a separate one-off script (not part of the regular run); you only need to run this if the data doesn't already exist in S3 (`s3://cs-230-data/poc/data/`) yet.
 
-#### Running the PoC Locally
+#### Running Locally (Personal Laptop)
 ```bash
 export AWS_PROFILE=cs230   # once per terminal session
 src/poc/run_poc.sh
 ```
 
-#### Running the PoC on EC2
-See "Running a Job on an EC2 Instance" in `docs/AWS-Setup.md`.
+#### Running on EC2
+See [Running a Job on an EC2 Instance](docs/AWS-Setup.md#running-a-job-on-an-ec2-instance) in `docs/AWS-Setup.md`.
 
 ## AI Usage
-AI coding agents working in this repo (Claude Code, Codex, etc.) are expected to log its own usage in `docs/ai-usage-tracker.md` to assist with AI disclosure (see `AGENTS.md`). If you're a human and the agent you're using doesn't do this automatically, prompt it to.
+AI coding agents working in this repo (Claude Code, Codex, etc.) are expected to log its own usage in [`docs/ai-usage-tracker.md`](docs/ai-usage-tracker.md) to assist with AI disclosure (see [`AGENTS.md`](AGENTS.md)). If you're a human and the agent you're using doesn't do this automatically, prompt it to.

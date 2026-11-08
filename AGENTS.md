@@ -1,6 +1,6 @@
 # Instructions for LLM Agents
 
-Below is the AI policy for CS 230. You are to help keep track of information about our AI usage and decision making in `docs/ai-usage-tracker.md` so we can have accurate reports. 
+Below is the AI policy for CS 230. You are to help keep track of information about our AI usage and decision making in [`docs/ai-usage-tracker.md`](docs/ai-usage-tracker.md) so we can have accurate reports. 
 
 See the [course website](https://cs230.stanford.edu/#ai-policy) for more information
 
