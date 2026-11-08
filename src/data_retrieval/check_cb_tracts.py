@@ -1,7 +1,7 @@
 from pathlib import Path
 import geopandas as gpd, pandas as pd
 
-here = Path(__file__).resolve().parent
+here = Path(__file__).resolve().parents[2]  # src/data_retrieval -> src -> repo root
 cb = gpd.read_file(here / "data/raw/ref/cb_2024_us_tract_500k.zip")
 acs = pd.read_parquet(here / "data/processed/ACS/acs_tracts_all.parquet", columns=["GEOID"])
 cb = cb[cb["GEOID"].str[:2].isin(acs["GEOID"].str[:2].unique())]

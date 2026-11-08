@@ -100,27 +100,46 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
 We looked at EC2 Launch Templates to bake the AMI/instance type/key pair/security group/IAM role into a reusable preset, but decided the manual steps above are simple enough for now, given the team's size and timeline — not worth the extra moving part.
 
 ## Running a Job on an EC2 Instance
-Via the console, connect to an existing EC2 instance.
+Via the console, connect to an existing EC2 instance. Make sure to select an instance that meets the hardware requirements of your job.
 We assume the setup in step 4 of the previous section has already been completed.
 
-1. Download any new changes to the code.
-```
-cd CS-230-Project-Code
-git fetch origin main && git origin pull
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-2. (*Under revision*) Run jobs inside `tmux` so they survive a dropped connection, chaining the result upload and shutdown onto the end so the instance stops itself regardless of success or failure:
+1. If necessary, download any new changes to the code and dependencies:
    ```bash
-   tmux new -s train
-
-   python3 src/train.py \
-     && aws s3 cp checkpoints/ s3://cs-230-data/runs/$(date +%Y%m%d-%H%M)/ --recursive \
-     ; sudo shutdown -h now # 
+   cd CS-230-Project-Code
+   git pull origin main
+   source .venv/bin/activate
+   pip install --upgrade pip
+   pip install -r requirements.txt
    ```
-   Detach with `Ctrl-b` then `d`; reattach later with `tmux attach -t train`.
 
-2. Confirm it actually stopped — the EC2 console should show "stopped" a minute or two after the job ends. Stopping halts compute billing; the EBS volume keeps billing a small amount until you `Terminate` — only terminate once everything you need is already pushed to S3.
+2. Run the job inside `tmux` so it survives a dropped connection, chaining a
+   shutdown onto the end with `;` (not `&&`) so the instance stops itself
+   regardless of success or failure. For the proof-of-concept pipeline
+   (`src/poc/` — see the root README for what it does):
+   ```bash
+   tmux new -s poc
+   src/poc/run_poc.sh ; sudo shutdown -h now
+   ```
+   `run_poc.sh` downloads data, trains, and uploads results to S3 in
+   sequence, always uploading before the shutdown runs — even on a crash, so
+   the error log isn't lost.
+
+   Optional reading:
+   > `tmux` matters here even if you never check back in: without it, your SSH
+   connection dropping mid-job (wifi hiccup, laptop sleeps) kills the job
+   *and* the shutdown that was supposed to follow it, leaving the instance
+   running and billing with nobody watching. Detach with `Ctrl-b` then `d`
+   and close your laptop — the job (and the shutdown after it) keeps running
+   either way. Only if you want to check progress: reattach with
+   `tmux attach -t poc`.
+   > The same `<job> ; sudo shutdown -h now` pattern applies for real training
+   once it exists, whatever the actual training script turns out to be.
+
+3. Confirm it actually stopped — the EC2 console should show "stopped" a
+   minute or two after the job ends. Stopping halts compute billing; the EBS
+   volume keeps billing a small amount until you `Terminate`. Stick with the
+   stop default while you're still iterating on an instance (it preserves the
+   repo clone, venv, and dependencies, so the next run doesn't redo that
+   setup); only terminate once you're done with an instance entirely and
+   everything you need is already pushed to S3.
 <img src="../docs-assets/stop-instance.png" alt="Description" width="800">
