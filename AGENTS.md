@@ -1,6 +1,14 @@
 # Instructions for LLM Agents
 
-Below is the AI policy for CS 230. You are to help keep track of information about our AI usage and decision making in [`docs/ai-usage-tracker.md`](docs/ai-usage-tracker.md) so we can have accurate reports. 
+## New Sessions
+At the start of every session, read the following:
+1) [`README.md`](/README.md) to understand how the project is organized.
+2) [`AGENTS.md` (current file)](/AGENTS.md) for specific instructions for AI assistants. Read the [AI policy](/AGENTS.md#ai-policy).
+3) Be aware that `context/` contains additional files that may be useful for you to know as additional context.
+
+## AI Policy
+
+Below is the AI policy for CS 230. As you assist the user with tasks, you are to help document / keep track of information about our AI usage and decision making in [`docs/ai-usage-tracker.md`](docs/ai-usage-tracker.md) so we can have accurate reports. Each time a self-contained task of substantial work is completed, document relevant information in the AI usage tracker. 
 
 See the [course website](https://cs230.stanford.edu/#ai-policy) for more information
 
