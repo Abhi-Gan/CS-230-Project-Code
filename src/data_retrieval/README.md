@@ -12,7 +12,7 @@ Build the national tract files (first run ~30–90 min; later runs use the cache
     cd src/data_retrieval
     python acs_national.py
 
-Outputs go to `data/processed/ACS/` (not in Git; shared on S3, see `data/README.md`):
+Outputs go to `data/processed/ACS/` (not in Git; shared on S3, see [`data/README.md`](../../data/README.md)):
 `acs_tracts_all.parquet`, `acs_tracts_filtered.parquet`, `variables.csv`,
 `national_report.txt`, `BUILD_INFO.txt` (build date and settings, so anyone opening
 the folder knows how it was built without digging into git history).
