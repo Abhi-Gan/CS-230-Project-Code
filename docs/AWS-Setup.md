@@ -62,9 +62,9 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
     <img src="../docs-assets/ami-selection.png" alt="Description" width="800">
    - Instance type: `t3.micro` for testing, `g4dn.xlarge` for real training (needs the GPU quota increase approved first — see Ed's AWS guide, Section 1).
 
-   - Key pair: use/create `cs230` (RSA, `.pem`).
+   - Key pair: reuse `cs230-poc` (RSA, `.pem`).
 
-   - Security group: inbound SSH (port 22), source "Anywhere".
+   - Security group: select existing security group `launch-wizard-1` (inbound SSH (port 22), source "Anywhere").
 
     <!-- <img src="../docs-assets/network-settings.png" alt="Description" width="800"> -->
 
@@ -77,12 +77,14 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
 4. Run the one-time environment setup:
    ```bash
    # env setup
-   sudo dnf install -y git tmux python3.14
+   sudo apt-get update # ubuntu
+   sudo apt-get install -y git tmux python3.12 python3.12-venv # ubuntu
+   # linux: sudo dnf install -y git tmux python3.12
    # install repo - requires git login
    git clone https://github.com/Abhi-Gan/CS-230-Project-Code.git
    # setup virtual environment
    cd CS-230-Project-Code
-   python3.14 -m venv .venv && source .venv/bin/activate
+   python3.12 -m venv .venv && source .venv/bin/activate
    # install python dependencies
    pip install --upgrade pip
    pip install -r requirements.txt
@@ -90,15 +92,10 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
    pip install -r requirements-gpu.txt
    ```
    - `git clone` on this private repo prompts for a username + password — use a GitHub [fine-grained personal access token](https://github.com/settings/personal-access-tokens) (Contents: Read-only, scoped to just this repo) as the password, not your actual GitHub password.
-   - `requirements.txt` pins `geopandas==1.2.0`, which needs Python ≥3.11 — that's why we use `python3.14` above instead of the system default `python3`.
+   - `requirements.txt` pins `geopandas==1.2.0`, which needs Python ≥3.11 — that's why we use `python3.12` above instead of the system default `python3`.
    - Skip `requirements-gpu.txt` on a `t3.micro` or anything without an NVIDIA GPU — there's no pip marker for "has a GPU", so this can't be automatic, and installing it anyway just wastes bandwidth and disk space (this is also what causes `/tmp` to fill up and large downloads to fail partway through, since `/tmp` is a small RAM-backed filesystem; if you need more working space on a GPU instance, set `export TMPDIR=~/tmp` after `mkdir -p ~/tmp` first).
 
-5. Pull the dataset down from S3 (not Drive — see [`data/README.md`](../data/README.md#download-from-s3)):
-   ```
-   aws s3 cp s3://cs-230-data/processed/ data/processed/ --recursive
-   ```
-   - As per set up, the EC2 instance already has permissions for s3 commands so you don't need to specially authenticate
-
+5. Pull the dataset from S3 (see [`data/README.md`](../data/README.md#download-from-s3)).
 
 We looked at EC2 Launch Templates to bake the AMI/instance type/key pair/security group/IAM role into a reusable preset, but decided the manual steps above are simple enough for now, given the team's size and timeline — not worth the extra moving part.
 
