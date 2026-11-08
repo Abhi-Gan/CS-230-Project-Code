@@ -50,6 +50,7 @@ from scipy.spatial import cKDTree
 from scipy.spatial.distance import squareform
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]  # src/data_retrieval -> src -> repo root
 
 
 def parse_states(arg: str) -> list[str]:
@@ -117,8 +118,8 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--test-states", required=True,
                     help="locked test states: comma-separated FIPS codes, or a file of them")
-    ap.add_argument("--tracts", default=str(HERE / "data/processed/ACS/acs_tracts_filtered.parquet"))
-    ap.add_argument("--variables", default=str(HERE / "data/processed/ACS/variables.csv"))
+    ap.add_argument("--tracts", default=str(REPO_ROOT / "data/processed/ACS/acs_tracts_filtered.parquet"))
+    ap.add_argument("--variables", default=str(REPO_ROOT / "data/processed/ACS/variables.csv"))
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--max-missing", type=float, default=0.05)
     ap.add_argument("--min-reliability", type=float, default=0.7)
@@ -139,7 +140,7 @@ def main():
     if args.write_variables and args.dry_run:
         sys.exit("--write-variables cannot be used with --dry-run.")
     out = Path(args.out_dir) if args.out_dir else \
-        HERE / ("data/processed/selection_dryrun" if args.dry_run else "data/processed/selection")
+        REPO_ROOT / ("data/processed/selection_dryrun" if args.dry_run else "data/processed/selection")
     out.mkdir(parents=True, exist_ok=True)
 
     test_states = parse_states(args.test_states)
