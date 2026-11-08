@@ -4,7 +4,7 @@ Data isn't committed to GitHub. Instead, we will [load data on S3](https://githu
 
 The training data exists on S3 at `s3://cs-230-data/processed/`
 
-Note: if you are running AWS commands on your laptop instead of through an EC2 instance itself, you will need to authenticate your credentials. For more information on AWS Setup see [`docs/AWS-Setup.md`](../docs/AWS-Setup.md).
+Note: if you are running AWS commands on your laptop instead of through an EC2 instance itself, you will need to authenticate your credentials. For more information on AWS Setup see [`docs/AWS-Setup.md`](../docs/AWS-Setup.md#local-cli-access-for-commands-outside-of-ec2).
 
 ## Data Organization
 The data folder is organized into the following subfolders:
@@ -24,7 +24,7 @@ The data folder is organized into the following subfolders:
 We don't always need to regenerate the data.
 
 Download the data from the S3 bucket into the `data/processed` subfolder of this repository with the following commands:
-```
+```bash
 aws s3 cp s3://cs-230-data/processed/ data/processed/ --recursive
 ```
 
@@ -49,8 +49,8 @@ the cache is still TODO.
 
 ## Upload to Cloud (S3)
 To upload a folder from terminal to S3, run the following commands:
-```
-aws s3 cp data/processed/ s3://cs-230-data/processed/ --recursive --profile cs230
+```bash
+aws s3 cp data/processed/ s3://cs-230-data/processed/ --recursive
 ```
 
 ![alt text](../docs-assets/image.png)
