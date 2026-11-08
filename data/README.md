@@ -36,16 +36,14 @@ All scripts live in `src/data_retrieval/`. Run them in this order:
 |---|---|---|---|
 | 1 | `acs_national.py` | Census API (needs `CENSUS_API_KEY`) | `processed/ACS/acs_tracts_all.parquet`, `acs_tracts_filtered.parquet`, `variables.csv`, `national_report.txt`, `BUILD_INFO.txt` |
 | 2 | `tract_points.py` | `processed/ACS/acs_tracts_all.parquet` | `processed/ACS/tract_points.csv` (GEOID, lat, lon — for the MIND cache) |
-| 3 *(optional)* | `check_cb_tracts.py` | `processed/ACS/acs_tracts_all.parquet`, `raw/ref/cb_2024_us_tract_500k.zip` (download manually first) | nothing — prints a validation report only |
-| 4 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `processed/ACS/variables.csv` | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
+| 3 | `build_mind_cache.py` | `processed/ACS/tract_points.csv`; MIND weights in `mind_weights/` (downloaded automatically from Hugging Face if missing) | `processed/mind_embeddings/mind_cache.npz` (GEOID + float16 3072-d embedding per tract), `mind_cache_report.txt` |
+| 4 *(optional)* | `check_cb_tracts.py` | `processed/ACS/acs_tracts_all.parquet`, `raw/ref/cb_2024_us_tract_500k.zip` (download manually first) | nothing — prints a validation report only |
+| 5 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `processed/ACS/variables.csv` | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
 | — *(lookup helper, not part of the build)* | `tract_geo.py` | `processed/ACS/acs_tracts_all.parquet`, `variables.csv`, `raw/ref/cb_2024_us_tract_500k.zip` | nothing — prints answers to `--summary` / `--point` / `--geoid` queries |
 
 `acs_slice.py` is the single-state engine `acs_national.py` calls internally for each
 of the 48 states + DC; you generally don't run it directly except to test one state
 (`python acs_slice.py --state 06`).
-
-`mind_embeddings/` has no script yet — running MIND over `tract_points.csv` to build
-the cache is still TODO.
 
 ## Upload to Cloud (S3)
 To upload a folder from terminal to S3, run the following commands:

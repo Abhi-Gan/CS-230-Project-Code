@@ -1,12 +1,12 @@
 geopandas==1.2.0
+huggingface_hub==2.3.0
 numpy==2.5.4
+onnxruntime==1.31.1
 pandas==3.1.0
 pyarrow==26.0.0
 requests==2.34.2
 scipy==1.18.1
-# 2.19.0 has no Python 3.14 wheel yet; 2.22.0rc0 is the only build available for
-# cp314 as of this writing. It's a release candidate, not stable -- swap back to
-# a stable 2.19.x/2.2x.x pin once one ships for 3.14, or pin Python to <=3.13.
+tqdm==4.70.1
 # CPU-only everywhere (mac, t3.micro testing, as a base on real GPU instances too).
 # On an actual GPU instance (e.g. g4dn.xlarge), also install requirements-gpu.txt --
 # there's no pip marker for "has an NVIDIA GPU", so this can't be automatic.
