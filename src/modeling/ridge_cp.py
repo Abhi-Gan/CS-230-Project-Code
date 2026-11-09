@@ -28,8 +28,14 @@ One eigendecomposition per (fold, pattern, configuration) then gives the validat
 error at every alpha in closed form. test_modeling.py checks every R^2 against a direct
 per-target solve on the actual rows.
 
-R^2 on a validation fold is 1 - SSE / SST, with SST around that fold's own mean of the
-target, so a constant offset between states counts against the model.
+Scores. For each fold and target, SSE (squared error) and SST (variance around that
+fold's own mean of the target, so a constant offset between states counts as error).
+Each target's R^2 pools its folds: 1 - sum(SSE) / sum(SST) over the folds where it was
+scored (at least two observed validation tracts). Averaging per-fold R^2 instead is
+unstable: in a fold where a target barely varies (subway commuting in states without
+subways), SST is near zero, so even tiny errors give a hugely negative R^2. Pooling
+lets such a fold count in proportion to its variance, and a fold where the target is
+constant still adds its errors. The per-fold R^2 is kept for diagnostics.
 """
 from __future__ import annotations
 
@@ -116,7 +122,12 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
                    configs, alphas=ALPHAS, log=print):
     """Exact K-fold ridge CV. X: N x d (any float dtype); Y: N x V with NaN = missing;
     rows: the training-pool rows to use; folds: fold id (0..K-1) for each of those rows.
-    Returns R2 with shape (K, n_configs, n_alphas, V) and n_val with shape (K, V)."""
+    Returns a dict of arrays:
+        sse    (K, n_configs, n_alphas, V)  squared error on each validation fold
+        sst    (K, V)  variance around each validation fold's own mean (>= 0)
+        r2     (K, n_configs, n_alphas, V)  per-fold R^2 (diagnostics; NaN where SST ~ 0)
+        n_val  (K, V)  observed validation tracts
+    SSE and SST are NaN where a target has fewer than 2 observed validation tracts."""
     rows = np.asarray(rows)
     folds = np.asarray(folds)
     K = int(folds.max()) + 1
@@ -142,6 +153,8 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
 
     fold_of = folds  # fold of each training-pool position
     R2 = np.full((K, len(configs), len(alphas), V), np.nan)
+    SSE = np.full((K, len(configs), len(alphas), V), np.nan)
+    SST = np.full((K, V), np.nan)
     n_val = np.zeros((K, V), dtype=int)
     alphas = np.asarray(alphas, dtype=float)
     t0 = time.time()
@@ -173,6 +186,7 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
             rr = syyv - 2 * ybar * syv + nv * ybar ** 2        # sum (y - ybar)^2, val rows
             sst = syyv - syv ** 2 / nv                         # around the fold's own mean
             ok = sst > 1e-12 * np.maximum(syyv, 1e-300)
+            SST[f, T] = np.where(ok, np.maximum(sst, 0.0), 0.0)  # constant fold: SST 0
             for c, (w, gamma) in enumerate(configs):
                 a = Dinv[:w] * chunk_scale(w, gamma)
                 A = a[:, None] * C[:w, :w] * a[None, :]
@@ -186,8 +200,9 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
                     sse = np.einsum("iv,iv->v", z, H @ z) - 2 * np.einsum("iv,iv->v", z, tq) + rr
                     r2 = np.where(ok, 1.0 - sse / np.where(ok, sst, 1.0), np.nan)
                     R2[f, c, k, T] = r2
+                    SSE[f, c, k, T] = np.maximum(sse, 0.0)  # exact SSE >= 0; clip rounding
         log(f"fold {f + 1}/{K}: {time.time() - t0:.0f}s elapsed")
-    return R2, n_val
+    return {"sse": SSE, "sst": SST, "r2": R2, "n_val": n_val}
 
 
 # ---------------------------------------------------------------------------------------
@@ -200,31 +215,75 @@ def _nanargmax(a, axis):
     return np.where(np.isfinite(filled.max(axis=axis)), idx, -1)
 
 
-def select(R2: np.ndarray):
-    """Per-target alpha selection for each configuration, two ways.
-    'all folds': alpha maximizing the mean R^2 over all folds, scored on those same folds
-      (optimistic: the folds that choose alpha also score it).
-    'held-out fold': for each fold, alpha chosen on the other folds' mean R^2 and scored
-      on that fold, then averaged over folds (closer to an honest estimate).
-    Returns dict of arrays shaped (n_configs, V), plus per-fold scores (K, n_configs, V)."""
-    import warnings
-    K, nC, nA, V = R2.shape
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN slices -> NaN, handled
-        mean_all = np.nanmean(R2, axis=0)                        # (nC, nA, V)
-        best_all = _nanargmax(mean_all, axis=1)                  # (nC, V)
-        score_all = np.take_along_axis(mean_all, np.clip(best_all, 0, None)[:, None, :],
-                                       axis=1)[:, 0, :]
-        score_all = np.where(best_all >= 0, score_all, np.nan)
-        per_fold = np.full((K, nC, V), np.nan)
-        for f in range(K):
-            others = np.nanmean(np.delete(R2, f, axis=0), axis=0)  # (nC, nA, V)
-            bf = _nanargmax(others, axis=1)
-            sc = np.take_along_axis(R2[f], np.clip(bf, 0, None)[:, None, :], axis=1)[:, 0, :]
-            per_fold[f] = np.where(bf >= 0, sc, np.nan)
-        score_heldout = np.nanmean(per_fold, axis=0)
+def pooled_r2(sse_sum, sst_sum):
+    """1 - sum(SSE) / sum(SST); NaN where the pooled variance is zero."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(sst_sum > 0, 1.0 - sse_sum / np.where(sst_sum > 0, sst_sum, 1.0), np.nan)
+
+
+def select(SSE: np.ndarray, SST: np.ndarray):
+    """Per-target alpha selection for each configuration, on pooled R^2, two ways.
+    'all folds': the alpha maximizing pooled R^2 over all folds, scored by that same
+      pooled R^2 (optimistic: the folds that choose alpha also score it).
+    'held-out fold': for each fold, the alpha maximizing pooled R^2 over the *other*
+      folds; then the pooled R^2 of each fold's errors at its own selected alpha (closer
+      to an honest estimate; report this one).
+    SSE: (K, nC, nA, V); SST: (K, V). Returns arrays shaped (nC, V) for the scores, plus
+    the held-out selection's per-fold SSE and SST (K, nC, V) for jackknife_se()."""
+    K, nC, nA, V = SSE.shape
+    scored = np.isfinite(SSE) & np.isfinite(SST)[:, None, None, :]
+    sse0 = np.where(scored, SSE, 0.0)
+    sst0 = np.where(scored, np.broadcast_to(SST[:, None, None, :], SSE.shape), 0.0)
+    tot_sse, tot_sst = sse0.sum(axis=0), sst0.sum(axis=0)          # (nC, nA, V)
+    pooled_all = pooled_r2(tot_sse, tot_sst)
+    best_all = _nanargmax(pooled_all, axis=1)                      # (nC, V)
+    score_all = np.take_along_axis(pooled_all, np.clip(best_all, 0, None)[:, None, :], axis=1)[:, 0, :]
+    score_all = np.where(best_all >= 0, score_all, np.nan)
+
+    alpha_f = np.empty((K, nC, V), dtype=int)
+    sse_sel = np.full((K, nC, V), np.nan)
+    for f in range(K):
+        others = pooled_r2(tot_sse - sse0[f], tot_sst - sst0[f])    # (nC, nA, V)
+        alpha_f[f] = _nanargmax(others, axis=1)
+        picked = np.take_along_axis(SSE[f], np.clip(alpha_f[f], 0, None)[:, None, :], axis=1)[:, 0, :]
+        sse_sel[f] = np.where(alpha_f[f] >= 0, picked, np.nan)
+    sst_sel = np.where(np.isfinite(sse_sel), np.broadcast_to(SST[:, None, :], sse_sel.shape), np.nan)
+    heldout = pooled_r2(np.nansum(sse_sel, axis=0), np.nansum(sst_sel, axis=0))
+    heldout = np.where(np.isfinite(sse_sel).any(axis=0), heldout, np.nan)
     return {"best_alpha_index": best_all, "r2_all_folds": score_all,
-            "r2_heldout_fold": score_heldout, "r2_heldout_per_fold": per_fold}
+            "r2_heldout_fold": heldout, "heldout_alpha_index": alpha_f,
+            "heldout_sse": sse_sel, "heldout_sst": sst_sel}
+
+
+def jackknife_se(sse_sel: np.ndarray, sst_sel: np.ndarray, weights: np.ndarray) -> float:
+    """Jackknife standard error over folds of the weighted mean pooled R^2, for one
+    configuration (sse_sel, sst_sel: (K, V) from select()). Each fold is left out in turn
+    and the pooled mean recomputed; with only 5 folds this is a rough guide."""
+    K = sse_sel.shape[0]
+    if K < 2:
+        return float("nan")
+    theta = []
+    for g in range(K):
+        keep = np.arange(K) != g
+        r2 = pooled_r2(np.nansum(sse_sel[keep], axis=0), np.nansum(sst_sel[keep], axis=0))
+        r2 = np.where(np.isfinite(sse_sel[keep]).any(axis=0), r2, np.nan)
+        theta.append(weighted_mean(r2, weights))
+    theta = np.array(theta)
+    if not np.isfinite(theta).all():
+        return float("nan")
+    return float(np.sqrt((K - 1) / K * np.sum((theta - theta.mean()) ** 2)))
+
+
+def mean_of_folds(R2: np.ndarray, alpha_f: np.ndarray) -> np.ndarray:
+    """Diagnostic only: the old way, the mean over folds of per-fold R^2 at each fold's
+    held-out-selected alpha. Shape (nC, V)."""
+    import warnings
+    K = R2.shape[0]
+    per = np.stack([np.where(alpha_f[f] >= 0, np.take_along_axis(
+        R2[f], np.clip(alpha_f[f], 0, None)[:, None, :], axis=1)[:, 0, :], np.nan) for f in range(K)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(per, axis=0)
 
 
 def weighted_mean(values: np.ndarray, weights: np.ndarray) -> float:
