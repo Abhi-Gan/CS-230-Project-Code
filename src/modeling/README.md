@@ -117,14 +117,19 @@ leakage the partitioning design avoids. U4's buffer correlogram also uses random
 
 `data/runs/` isn't in Git. To share a run: `aws s3 cp data/runs/<run id>/ s3://cs-230-data/runs/<run id>/ --recursive`.
 
-## Split-file format (assumed until PR #26 is merged)
+## Split-file format (build_splits.py, PR #26)
 
-A parquet or CSV with `GEOID`, `role` (`train`, `heldout`, `buffer` or `test`) and
-`cv_fold` (0..K-1 for train tracts, -1 otherwise). If `build_splits.py` writes something
-else, adapt `read_split_file()` in `data.py`; nothing else depends on the format. The
+A parquet or CSV with:
+- `GEOID`;
+- `split`: `train`, `held_out_puma`, `buffer` or `test_state`;
+- `cv_fold`: 0..K-1 for train rows, -1 otherwise.
+
+`read_split_file()` in `data.py` maps the split values to the loader's internal roles; if
+`build_splits.py` changes its columns, that function is the only place to adapt. The
 loader refuses:
-- a filtered tract without a role;
-- a train tract in a test state;
+- a split file whose test states differ from the locked ones in
+  `data/processed/splits/test_states.json` (it warns if there's no lock file);
+- a filtered tract without a role, or a train tract in a test state;
 - a train tract without a fold, or a non-train tract with one.
 
 ## Not here yet
