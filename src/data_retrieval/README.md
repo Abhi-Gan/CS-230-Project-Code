@@ -22,10 +22,14 @@ Run order:
 2. `tract_points.py` — reads `processed/ACS/acs_tracts_all.parquet`, writes
    `processed/ACS/tract_points.csv` (GEOID, lat, lon, point_source, exclude) for the
    MIND cache.
-3. (optional) `check_cb_tracts.py` — validates the cartographic boundary file joins
+3. `build_mind_cache.py` — runs every tract point through the pretrained MIND
+   coordinate encoder, writes `processed/mind_embeddings/mind_cache.npz` (GEOID +
+   float16 3072-d embedding per tract). Downloads the MIND weights from Hugging Face
+   automatically if they're not already in `data/mind_weights/`.
+4. (optional) `check_cb_tracts.py` — validates the cartographic boundary file joins
    to the tract files. First download it into `data/raw/ref/` from
    www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_tract_500k.zip
-4. `select_variables.py` — see Headline-variable selection, below.
+5. `select_variables.py` — see Headline-variable selection, below.
 
 `acs_slice.py` is the one-state engine `acs_national.py` calls. Run on its own (for a
 quick test of one state), it writes to `data/scratch/acs_slice/` and refuses
@@ -65,7 +69,8 @@ Cautions:
   rerun `select_variables.py --write-variables` afterward (the script warns when this
   happens).
 - After a rebuild, rerun `tract_points.py` (its `exclude` column comes from the tract
-  file) and `select_variables.py`, then re-upload `data/processed/` to S3.
+  file), `build_mind_cache.py` (for any newly-included tracts) and
+  `select_variables.py`, then re-upload `data/processed/` to S3.
 
 Tests: `python test_rebuild_check.py` runs these rebuild rules end to end on a small
 synthetic Census cache in a temporary folder (offline, about a minute, never touches
