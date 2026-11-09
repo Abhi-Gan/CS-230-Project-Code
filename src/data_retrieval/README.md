@@ -22,10 +22,12 @@ Run order:
 2. `tract_points.py` — reads `processed/ACS/acs_tracts_all.parquet`, writes
    `processed/ACS/tract_points.csv` (GEOID, lat, lon, point_source, exclude) for the
    MIND cache.
-3. (optional) `check_cb_tracts.py` — validates the cartographic boundary file joins
+3. `build_mind_cache.py` — runs every point in `tract_points.csv` through MIND and
+   writes `processed/mind_embeddings/mind_cache.npz`; see MIND embedding cache, below.
+4. (optional) `check_cb_tracts.py` — validates the cartographic boundary file joins
    to the tract files. First download it into `data/raw/ref/` from
    www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_tract_500k.zip
-4. `select_variables.py` — see Headline-variable selection, below.
+5. `select_variables.py` — see Headline-variable selection, below.
 
 `acs_slice.py` is the one-state engine `acs_national.py` calls. Run on its own (for a
 quick test of one state), it writes to `data/scratch/acs_slice/` and refuses
@@ -65,11 +67,46 @@ Cautions:
   rerun `select_variables.py --write-variables` afterward (the script warns when this
   happens).
 - After a rebuild, rerun `tract_points.py` (its `exclude` column comes from the tract
-  file) and `select_variables.py`, then re-upload `data/processed/` to S3.
+  file) and `select_variables.py`, then re-upload `data/processed/` to S3. The MIND
+  cache needs rebuilding only if tract points moved: a rebuild for families or exclusion
+  settings doesn't move them (points come from the Census reference files), and
+  `check_mind_cache.py` compares the cache's stored coordinates with `tract_points.csv`.
 
 Tests: `python test_rebuild_check.py` runs these rebuild rules end to end on a small
 synthetic Census cache in a temporary folder (offline, about a minute, never touches
 `data/`). Run it after editing `acs_national.py` or the settings logic in `acs_slice.py`.
+
+## MIND embedding cache (C3)
+
+    python build_mind_cache.py --limit 1000      # timed test; always a dry run
+    python build_mind_cache.py                   # full build, about 84k tracts
+    python check_mind_cache.py                   # validate a cache (the build runs this)
+    python build_mind_cache.py --spot-check 2000 # compare a cache with MIND re-run
+
+The cache holds each tract's 3072-d embedding (float16 by default; `--dtype float32` if
+the rounding check fails), its GEOID and coordinates, and a manifest recording the
+points file, weight hashes and versions. A new cache replaces the old one only after it
+passes `check_mind_cache.py`'s checks: structure, unique GEOIDs, coverage of every tract
+point and filtered tract, coordinates unchanged since the build, no NaN/inf, float16
+rounding below fixed limits, and spatial alignment of rows. A failing cache is kept as
+`mind_cache.failed.npz` and the old one is untouched. `--limit` and `--dry-run` builds go
+to `processed/mind_embeddings_dryrun/` and can't be written into the real folder.
+
+`check_mind_cache.py` cannot tell whether MIND got `[lat, lon]` or `[lon, lat]`, since
+either gives smooth embeddings; `--spot-check` can, by re-embedding a sample of tracts
+with MIND in float32 and comparing. Run the spot check once on any cache built before
+this version (it records neither its coordinates nor its exact float16 rounding), and
+after any change of weights.
+
+Both reports (`mind_cache_check.txt`, `mind_cache_spotcheck.txt`) record the SHA-256
+of the cache they checked. The training loader (`src/modeling/data.py`) refuses a cache
+whose current report says FAIL, and ignores, with a warning, a report written for a
+different file (e.g. after downloading a new cache without its reports). A
+successful build removes the old spot-check report, which described the old cache.
+
+Tests: `python test_mind_cache.py` checks both scripts end to end with a small stand-in
+model that has MIND's interface (offline, about a minute; needs `onnx` for the stand-in,
+which isn't in `requirements.txt`, and skips the build tests without it).
 
 ## Headline-variable selection (U1)
 

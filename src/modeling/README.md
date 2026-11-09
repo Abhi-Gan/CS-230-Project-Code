@@ -1,0 +1,120 @@
+# Modeling
+
+Training-data loading and baselines. The Matryoshka MLP will live here too.
+
+(Keep the folder name: the repo's `.gitignore` excludes any directory named `models/`,
+`runs/`, `artifacts/` or `outputs/`, so a folder called `src/models/` would silently
+never be committed.)
+
+| File | What it does |
+|---|---|
+| `data.py` | Loads ACS targets (C1, C2), MIND inputs (C3) and the split (C4), aligned by GEOID, with read-side guards |
+| `ridge_cp.py` | Chunked-penalty ridge on MIND (D8) with exact cross-validation from per-fold sums |
+| `run_ridge_baseline.py` | Runs the D8 baseline over D6's 11 configurations and writes results to `data/runs/` |
+| `test_modeling.py` | Offline tests: every ridge R^2 against a direct solve; loader guards; end-to-end runs |
+
+## Before a run
+
+1. The national ACS build is complete: `data/processed/ACS/BUILD_INFO.txt` exists and
+   doesn't say SUBSET (the loader refuses otherwise).
+2. The MIND cache is downloaded and checked. For the cache uploaded on 11/08/2026, run
+   once, from `src/data_retrieval/`:
+
+       python check_mind_cache.py
+       python build_mind_cache.py --spot-check 2000
+
+   then upload the two reports with the cache, so everyone's loader sees them:
+
+       aws s3 cp data/processed/mind_embeddings/ s3://cs-230-data/processed/mind_embeddings/ --recursive
+
+   Each report records the SHA-256 of the cache it checked. The loader refuses a cache
+   whose current report says FAIL, warns about one without a current check report, and
+   ignores (with a warning) a report written for a different cache file.
+3. A split: the C4 split file, or, until the test states are locked and
+   `build_splits.py` (PR #26) is merged, a dev split (`--dev-test-states`).
+
+## Running the ridge baseline
+
+    cd src/modeling
+    python run_ridge_baseline.py --dev-test-states 04,13,17,37,42 --dry-run   # plan + time estimate
+    python run_ridge_baseline.py --dev-test-states 04,13,17,37,42             # dev run
+    python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet
+    python run_ridge_baseline.py --split-file ... --cv random                 # random-tract folds
+    python run_ridge_baseline.py ... --widths 64,128,256,512,1024,2048,3072   # D5 curve only
+    python run_ridge_baseline.py ... --widths 3072 --gammas 10                # 2 configurations
+
+With neither `--widths` nor `--gammas`, all of D6's 11 configurations run. Otherwise
+exactly what is listed runs: `--widths` are truncation configurations (each width at
+gamma 1), `--gammas` are penalty configurations (each gamma at full width).
+
+**Time and memory.** Measured at full scale (75,000 tracts, 3,072 dims, 389 targets, 3
+missingness patterns, 1 full-width configuration): 151 s on one CPU, 2.7 GB peak memory,
+so it won't run on a 1 GB instance. The cost grows with folds x missingness patterns x
+configurations. D6's full grid is about 5.4 full-width equivalents, so about an hour on
+one core with ~15 patterns, and less on a multi-core laptop. `--dry-run` times one
+eigendecomposition on your machine and estimates the run; at full scale its estimate
+was within 3% of the measured time.
+
+The example dev test states are placeholders, not a proposal. Dev runs are labeled DEV
+in the run folder name and the report. Their split has no held-out PUMAs or buffers
+(U4), so their numbers are for development only.
+
+**What it fits.** For each target and configuration (D6: widths 64 to 3072 at gamma 1;
+gamma 3, 10, 100, 1000 at full width), ridge with an unpenalized intercept on
+standardized MIND inputs, chunk j scaled by gamma^(-j/2) (D7), over D8's 21 alphas.
+Each target is fit and scored only where it is observed. Targets missing in exactly the
+same tracts share one fit; missing values are never imputed, since imputing would bias
+the baseline toward the mean and flatter our model.
+
+**Which number to report.** alpha is chosen per target two ways:
+
+- held-out fold: for each fold, the alpha that does best on the *other* folds, scored on
+  that fold. **Report this one.**
+- all folds: the alpha that does best averaged over all folds, scored on those same
+  folds. It is optimistic; the gap to the held-out-fold number shows how much the
+  selection inflates scores.
+
+Means over targets use the U2 weights (`--weights table`, the default: each table's
+targets share one unit). R^2 on a validation fold is measured around that fold's own
+mean, so a constant offset between states counts as error.
+
+**State-grouped vs random folds.** `--cv state` (the default) uses the split's
+state-grouped folds (U3): every validation tract is in a state the fit never saw, the
+same kind of gap as the final test. `--cv random` puts each training tract in a random
+fold, so its neighbors are in training. The gap between the two shows the spatial
+leakage the partitioning design avoids. U4's buffer correlogram also uses random folds
+(#28), but it needs out-of-fold residuals, which this runner doesn't output yet.
+
+**Outputs**, in `data/runs/<run id>/artifacts/`:
+- `report.txt`: summary;
+- `summary.csv`: one row per configuration;
+- `per_target.csv`: one row per target;
+- `scores.npz`: every R^2, from which the tables recompute;
+- `run_info.json`: provenance (command, inputs and their hashes, the BUILD_INFO settings
+  ID, the cache manifest and reports, the split source, git commit, versions).
+
+`data/runs/` isn't in Git. To share a run: `aws s3 cp data/runs/<run id>/ s3://cs-230-data/runs/<run id>/ --recursive`.
+
+## Split-file format (assumed until PR #26 is merged)
+
+A parquet or CSV with `GEOID`, `role` (`train`, `heldout`, `buffer` or `test`) and
+`cv_fold` (0..K-1 for train tracts, -1 otherwise). If `build_splits.py` writes something
+else, adapt `read_split_file()` in `data.py`; nothing else depends on the format. The
+loader refuses:
+- a filtered tract without a role;
+- a train tract in a test state;
+- a train tract without a fold, or a non-train tract with one.
+
+## Not here yet
+
+- the coordinate-IDW baseline (D8);
+- out-of-fold predictions, for #28's correlogram;
+- the Matryoshka MLP and its probes (U5).
+
+## Tests
+
+    python test_modeling.py
+
+Offline, about a minute; writes only to a temporary folder. The central test (R1)
+compares every R^2 against a direct solve on the actual rows. Each guard was also checked
+by breaking it on purpose and confirming a test fails.
