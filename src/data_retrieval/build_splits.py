@@ -39,7 +39,8 @@ Output (in --out-dir, default data/processed/splits/; DRY RUN goes to
 data/processed/splits_dryrun/):
     splits.parquet       one row per filtered tract: GEOID, state_fips, region,
                           puma_id, split (train/held_out_puma/buffer/test_state),
-                          cv_fold (1..--n-folds for split == train, else null)
+                          cv_fold (0-indexed, 0..--n-folds-1 for split == train, -1
+                          otherwise)
     test_states.txt       the state FIPS codes used, one per line
     split_report.txt      counts per split category, per fold, and training data
                           lost to the PUMA holdout + buffer
@@ -189,8 +190,9 @@ def main():
 
     train = filtered[filtered["split"] == "train"]
     fold_of_state = assign_cv_folds(train, args.n_folds, rng)
-    filtered["cv_fold"] = pd.NA
-    filtered.loc[train.index, "cv_fold"] = train["state_fips"].map(fold_of_state) + 1
+    filtered["cv_fold"] = -1
+    filtered.loc[train.index, "cv_fold"] = train["state_fips"].map(fold_of_state)
+    filtered["cv_fold"] = filtered["cv_fold"].astype(int)
 
     splits_path = out_dir / "splits.parquet"
     filtered.to_parquet(splits_path, index=False)
@@ -201,6 +203,8 @@ def main():
     counts = filtered["split"].value_counts()
     fold_counts = filtered.loc[filtered["split"] == "train"].groupby("cv_fold").agg(
         n_tracts=("GEOID", "size"), n_states=("state_fips", "nunique"))
+    fold_counts.index = fold_counts.index + 1  # stored 0-indexed; shown 1-indexed
+    fold_counts.index.name = "fold (1-indexed; stored as 0-indexed)"
     lines = [
         f"Split build{' (DRY RUN -- do not use)' if args.dry_run else ''}",
         f"seed={args.seed}  puma_holdout_frac={args.puma_holdout_frac}  "
