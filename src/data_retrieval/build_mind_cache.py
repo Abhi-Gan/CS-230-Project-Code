@@ -87,8 +87,14 @@ HF_REPO = "taylor-geospatial/MIND"
 WEIGHT_FILES = ("mind.onnx", "mind.onnx.data")
 REAL_OUT = REPO_ROOT / "data" / "processed" / "mind_embeddings"
 DRYRUN_OUT = REPO_ROOT / "data" / "processed" / "mind_embeddings_dryrun"
-SPOT_TOL_STEPS = 1.0    # spot check: allowed |cached - fresh| in float16 steps (see below)
-SPOT_FAIL_SHARE = 1e-3  # spot check: FAIL if more than this share of values exceed it
+# Spot check: a value is "off" if it differs from MIND re-run by more than SPOT_TOL_SD of
+# its dimension's spread across the sampled tracts (and by more than one float16 step).
+# Real mismatches (rows misaligned, [lon, lat] input, other weights) differ by about a
+# dimension's whole spread. Float32 arithmetic differs between machines (CPU type,
+# onnxruntime version, threads) by far less, ~1e-5 of it in practice, but for values
+# near zero that is more than a float16 step, so a step alone is the wrong yardstick.
+SPOT_TOL_SD = 0.01
+SPOT_FAIL_SHARE = 1e-3  # FAIL if more than this share of values is off
 
 
 def load_session(weights_dir: Path, revision: str):
@@ -228,26 +234,26 @@ def spot_check(args, session) -> int:
     take = np.sort(rng.choice(len(geoid), size=min(args.spot_check, len(geoid)), replace=False))
     fresh = embed(session, lat[take], lon[take], args.batch_size, "spot check")
     cached = emb[take].astype(np.float32)
+    scale = fresh.astype(np.float64).std(axis=0)  # each dimension's spread over the sample
+    floor = float(np.median(scale[scale > 0])) if (scale > 0).any() else 1.0
+    scale = np.where(scale > 0, scale, floor)     # constant dimensions: a typical spread
+    diff = np.abs(cached.astype(np.float64) - fresh)
+    tol = SPOT_TOL_SD * scale
     if emb.dtype == np.float16:
-        # Fresh float32 values can differ from the build machine's in the last bits
-        # (different CPU or thread count), so the float16 value may round one step either
-        # way. Allow one float16 step: a misplaced row, swapped order or other weights
-        # miss by far more than that.
-        tol = SPOT_TOL_STEPS * np.spacing(np.abs(emb[take])).astype(np.float32)
-    else:
-        # float32 cache: allow last-bit differences, relative to each value and to the
-        # sample's typical magnitude (so values near zero aren't held to zero tolerance)
-        tol = 1e-5 * np.abs(fresh) + 1e-6 * float(np.mean(np.abs(fresh)))
-    off = np.abs(cached - fresh) > tol
+        tol = np.maximum(tol, np.spacing(np.abs(emb[take])).astype(np.float64))
+    off = diff > tol
     share = float(off.mean())
     rows_off = int(off.any(axis=1).sum())
+    rel_rms = np.sqrt((diff ** 2).mean(axis=0)) / scale  # per dimension, in spreads
     lines = [f"MIND cache spot check: {cache}",
              f"cache sha256 {sha256_file(cache)}",
              f"sampled tracts: {len(take):,} (seed {args.seed}); points from {source}",
-             f"values off by more than "
-             + (f"{SPOT_TOL_STEPS:g} float16 step" if emb.dtype == np.float16
-                else "float32 last-bit tolerance") + f": {share:.2e} of "
-             f"all values, in {rows_off:,} of {len(take):,} rows (fail above {SPOT_FAIL_SHARE:g})"]
+             f"differences from MIND re-run, in units of each dimension's spread: RMS median "
+             f"{np.median(rel_rms):.1e}, worst dimension {rel_rms.max():.1e}; largest single "
+             f"value {float((diff / scale).max()):.1e} (a real mismatch is about 1)",
+             f"values off by more than {SPOT_TOL_SD:g} of their dimension's spread: "
+             f"{share:.2e} of all values, in {rows_off:,} of {len(take):,} rows "
+             f"(fail above {SPOT_FAIL_SHARE:g})"]
     if emb.dtype == np.float16:
         acc = RoundingStats()
         acc.update(fresh, emb[take])

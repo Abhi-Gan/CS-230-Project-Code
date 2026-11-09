@@ -22,10 +22,8 @@ Run order:
 2. `tract_points.py` — reads `processed/ACS/acs_tracts_all.parquet`, writes
    `processed/ACS/tract_points.csv` (GEOID, lat, lon, point_source, exclude) for the
    MIND cache.
-3. `build_mind_cache.py` — runs every tract point through the pretrained MIND
-   coordinate encoder, writes `processed/mind_embeddings/mind_cache.npz` (GEOID +
-   float16 3072-d embedding per tract). Downloads the MIND weights from Hugging Face
-   automatically if they're not already in `data/mind_weights/`.
+3. `build_mind_cache.py` — runs every point in `tract_points.csv` through MIND and
+   writes `processed/mind_embeddings/mind_cache.npz`; see MIND embedding cache, below.
 4. (optional) `check_cb_tracts.py` — validates the cartographic boundary file joins
    to the tract files. First download it into `data/raw/ref/` from
    www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_tract_500k.zip
@@ -69,8 +67,10 @@ Cautions:
   rerun `select_variables.py --write-variables` afterward (the script warns when this
   happens).
 - After a rebuild, rerun `tract_points.py` (its `exclude` column comes from the tract
-  file), `build_mind_cache.py` (for any newly-included tracts) and
-  `select_variables.py`, then re-upload `data/processed/` to S3.
+  file) and `select_variables.py`, then re-upload `data/processed/` to S3. The MIND
+  cache needs rebuilding only if tract points moved: a rebuild for families or exclusion
+  settings doesn't move them (points come from the Census reference files), and
+  `check_mind_cache.py` compares the cache's stored coordinates with `tract_points.csv`.
 
 Tests: `python test_rebuild_check.py` runs these rebuild rules end to end on a small
 synthetic Census cache in a temporary folder (offline, about a minute, never touches
@@ -94,7 +94,10 @@ to `processed/mind_embeddings_dryrun/` and can't be written into the real folder
 
 `check_mind_cache.py` cannot tell whether MIND got `[lat, lon]` or `[lon, lat]`, since
 either gives smooth embeddings; `--spot-check` can, by re-embedding a sample of tracts
-with MIND in float32 and comparing. Run the spot check once on any cache built before
+with MIND in float32 and comparing. A value counts as off only if it differs by more than
+1% of its dimension's spread across the sample: real mismatches differ by about a whole
+spread, while float32 arithmetic differs slightly between machines (about 1e-5), which
+for values near zero exceeds a float16 step. Run the spot check once on any cache built before
 this version (it records neither its coordinates nor its exact float16 rounding), and
 after any change of weights.
 
