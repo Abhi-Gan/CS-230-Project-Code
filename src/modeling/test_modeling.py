@@ -375,19 +375,28 @@ def data_tests(tmp: Path):
        and sizes.max() / sizes.min() < 1.25, (regions_per_fold.to_dict(), sizes.to_dict()))
 
     # split files
+    # build_splits.py's format (PR #26): a 'split' column with its own vocabulary
     sp = rp.tracts[["GEOID", "state_fips"]].copy()
-    sp["role"] = np.where(sp["state_fips"] == "36", "test", "train")
-    sp["cv_fold"] = np.where(sp["role"] == "train", sp["state_fips"].astype(int) % 3, -1)
-    sp.loc[sp.index[:3], ["role", "cv_fold"]] = ["heldout", -1]
-    extra = pd.DataFrame({"GEOID": ["99999999999"], "state_fips": ["99"], "role": ["train"],
+    sp["split"] = np.where(sp["state_fips"] == "36", "test_state", "train")
+    sp["cv_fold"] = np.where(sp["split"] == "train", sp["state_fips"].astype(int) % 3, -1)
+    sp.loc[sp.index[:3], ["split", "cv_fold"]] = ["held_out_puma", -1]
+    sp.loc[sp.index[3:5], ["split", "cv_fold"]] = ["buffer", -1]
+    split_lock = tmp / "split_lock.json"   # the tests' own lock: never the repo's real one
+    split_lock.write_text(json.dumps({"locked": True, "test_states": ["36"]}))
+    PL = dict(P, lock_file=split_lock)
+    extra = pd.DataFrame({"GEOID": ["99999999999"], "state_fips": ["99"], "split": ["train"],
                           "cv_fold": [0]})
     good = pd.concat([sp, extra])
     _, fold_ids = np.unique(good["cv_fold"].where(good["cv_fold"] >= 0), return_inverse=True)
     good["cv_fold"] = np.where(good["cv_fold"] >= 0, good["cv_fold"], -1)
     good.drop(columns="state_fips").to_parquet(tmp / "split.parquet", index=False)
-    dsf = D.load_dataset(**P, split_file=tmp / "split.parquet")
-    ok("L7 split file: roles and folds joined by GEOID; tracts not in the tract file ignored",
-       (dsf.tracts["role"].iloc[:3] == "heldout").all() and len(dsf.tracts) == len(rp.tracts)
+    dsf = D.load_dataset(**PL, split_file=tmp / "split.parquet")
+    ok("L7 split file (build_splits.py's format): split values mapped to roles, folds joined "
+       "by GEOID; tracts not in the tract file ignored",
+       (dsf.tracts["role"].iloc[:3] == "heldout").all()
+       and (dsf.tracts["role"].iloc[3:5] == "buffer").all()
+       and set(dsf.tracts.loc[dsf.tracts["state_fips"] == "36", "role"]) == {"test"}
+       and len(dsf.tracts) == len(rp.tracts)
        and dsf.info["split"]["source"] == "file" and len(dsf.info["split"]["sha256"]) == 64)
 
     def bad_split(edit, name):
@@ -402,17 +411,32 @@ def data_tests(tmp: Path):
          bad_split(lambda s: s.drop(s.index[10], inplace=True), "miss"), "have no role"),
         ("a train tract in a test state",
          bad_split(lambda s: s.loc.__setitem__((s["GEOID"] == rp.tracts.loc[nyc + 1, "GEOID"],
-                                                ["role", "cv_fold"]), ["train", 0]), "leak"),
+                                                ["split", "cv_fold"]), ["train", 0]), "leak"),
          "train tracts are in test states"),
         ("a train tract without a fold",
          bad_split(lambda s: s.loc.__setitem__((s.index[20], "cv_fold"), -1), "nofold"),
          "without a CV fold"),
-        ("an unknown role", bad_split(lambda s: s.loc.__setitem__((s.index[20], "role"), "val"), "role"),
+        ("an unknown split value", bad_split(lambda s: s.loc.__setitem__((s.index[20], "split"), "val"), "role"),
          "aren't among"),
+        ("the old 'role' column instead of 'split'",
+         bad_split(lambda s: s.rename(columns={"split": "role"}, inplace=True), "oldfmt"),
+         "lacks columns ['split']"),
     ]
     for label, path, text in cases:
         ok(f"L8 split file refused: {label}",
-           raises(lambda: D.load_dataset(**P, split_file=path), text))
+           raises(lambda: D.load_dataset(**PL, split_file=path), text))
+
+    other_lock = tmp / "other_lock.json"
+    other_lock.write_text(json.dumps({"locked": True, "test_states": ["12"]}))
+    mismatch = raises(lambda: D.load_dataset(**P, lock_file=other_lock,
+                                             split_file=tmp / "split.parquet"), "differ from the locked")
+    with warnings.catch_warnings(record=True) as wl:
+        warnings.simplefilter("always")
+        D.load_dataset(**P, lock_file=tmp / "no_lock_here.json", split_file=tmp / "split.parquet",
+                       hash_inputs=False)
+    ok("L16 a split file whose test states differ from the lock is refused; with no lock file "
+       "it loads with a warning", mismatch
+       and any("can't check the split file's test states" in str(w.message) for w in wl))
 
     # read-side guards
     (rp.acs / "BUILD_INFO.txt").rename(rp.acs / "BUILD_INFO.bak")
@@ -475,7 +499,7 @@ def data_tests(tmp: Path):
 
     ok("L12 giving more or fewer than one split source is refused",
        raises(lambda: D.load_dataset(**P), "exactly one")
-       and raises(lambda: D.load_dataset(**P, split_file=tmp / "split.parquet",
+       and raises(lambda: D.load_dataset(**PL, split_file=tmp / "split.parquet",
                                          dev_test_states=["36"]), "exactly one")
        and raises(lambda: D.load_dataset(**P, test_states_file=tmp / "lock.json",
                                          dev_test_states=["36"]), "exactly one"))

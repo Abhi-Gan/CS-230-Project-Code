@@ -23,6 +23,8 @@ doesn't need it, since R^2 and the per-target ridge fit don't depend on a target
 
 Read-side guards (each refuses to load, because a bad input silently changes every
 number downstream):
+    - a split file whose test states differ from the locked ones in
+      data/processed/splits/test_states.json (warns if there is no lock file);
     - BUILD_INFO.txt missing next to the tract file (the national build didn't finish), or
       describing a SUBSET build (override: allow_incomplete_build, for tests only);
     - mind_cache_check.txt or mind_cache_spotcheck.txt next to the cache saying FAIL
@@ -78,6 +80,7 @@ PROCESSED = REPO_ROOT / "data" / "processed"
 DEFAULT_TRACTS = PROCESSED / "ACS" / "acs_tracts_filtered.parquet"
 DEFAULT_VARIABLES = PROCESSED / "ACS" / "variables.csv"
 DEFAULT_CACHE = PROCESSED / "mind_embeddings" / "mind_cache.npz"
+DEFAULT_LOCK = PROCESSED / "splits" / "test_states.json"
 ROLES = ("train", "heldout", "buffer", "test")
 TRACT_COLS = ["GEOID", "state_fips", "region", "division", "puma_id", "lat", "lon"]
 
@@ -226,6 +229,24 @@ def read_test_states_file(path: Path):
     return states, rec
 
 
+def check_split_matches_lock(split: pd.DataFrame, tr: pd.DataFrame, lock: Path) -> None:
+    """A split file's test states must be exactly the locked ones (pick_test_states.py),
+    so the final experiments can't run on placeholder or mistyped test states. Without a
+    lock file, warn: the split's test states can't be checked."""
+    if not lock.exists():
+        warnings.warn(f"no lock file {lock}: can't check the split file's test states "
+                      "against the locked ones")
+        return
+    locked, _ = read_test_states_file(lock)
+    st = tr.set_index("GEOID")["state_fips"]
+    test_geo = split.loc[split["role"] == "test", "GEOID"]
+    in_split = sorted(set(st.reindex(test_geo).dropna()))
+    if in_split != locked:
+        raise LoadError(f"the split file's test states {in_split} differ from the locked "
+                        f"ones {locked} ({lock.name}); rebuild it with build_splits.py "
+                        f"given the locked states {','.join(locked)}")
+
+
 def validate_split(tr: pd.DataFrame, source: str) -> None:
     """Roles and folds that would leak or break CV, checked after the join."""
     if tr["role"].isna().any():
@@ -308,6 +329,7 @@ def load_dataset(tracts_path: Path = DEFAULT_TRACTS, variables_path: Path = DEFA
                  dev_test_states=None, test_states_file: Path | None = None,
                  dev_folds: int = 5, dev_seed: int = 0,
                  exclude_families=(), weights: str = "table",
+                 lock_file: Path = DEFAULT_LOCK,
                  allow_incomplete_build: bool = False, hash_inputs: bool = True) -> Dataset:
     given = [x is not None for x in (split_file, test_states_file, dev_test_states)]
     if sum(given) != 1:
@@ -337,6 +359,7 @@ def load_dataset(tracts_path: Path = DEFAULT_TRACTS, variables_path: Path = DEFA
     # split
     if split_file is not None:
         split = read_split_file(Path(split_file))
+        check_split_matches_lock(split, tr, Path(lock_file))
         info["split"] = {"source": "file", "path": str(split_file),
                          "sha256": sha256_file(Path(split_file)) if hash_inputs else None}
     elif test_states_file is not None:
