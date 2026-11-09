@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""
+test_modeling.py -- offline tests for data.py, ridge_cp.py and run_ridge_baseline.py.
+
+The central test compares every cross-validated R^2 from ridge_cp.cross_validate
+(computed from per-fold sums) against a direct solve on the actual rows, for every fold,
+configuration, alpha and target, on synthetic data with the awkward cases built in:
+float16 inputs with large means and small spreads, a constant input dimension,
+several missingness patterns, a target nearly absent from one fold, and a target
+constant in one validation fold. The loader tests build a small repo layout with
+synthetic tract, variable, cache and split files.
+
+Run from anywhere (needs numpy, pandas, pyarrow, scipy; about a minute):
+    python src/modeling/test_modeling.py
+Prints PASS/FAIL per test and exits 1 if any test fails. Never touches data/.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import data as D  # noqa: E402
+import ridge_cp as R  # noqa: E402
+
+RESULTS, NAMES = [], []
+
+
+def ok(name, cond, detail=""):
+    RESULTS.append(bool(cond)); NAMES.append(name.split()[0])
+    print(("PASS " if cond else "FAIL ") + name, flush=True)
+    if not cond and detail != "":
+        print("    " + str(detail).replace("\n", "\n    ")[-3000:])
+
+
+# ---------------------------------------------------------------------------------------
+# direct reference, written independently of ridge_cp's internals
+# ---------------------------------------------------------------------------------------
+EDGES_256 = (0, 64, 128, 256)
+
+
+def scale_vector(w, gamma, edges):
+    s = np.empty(w)
+    for j in range(len(edges) - 1):
+        a, b = edges[j], min(edges[j + 1], w)
+        if a < w:
+            s[a:b] = gamma ** (-j / 2)
+    return s
+
+
+def direct_r2(X, Y, rows, folds, configs, alphas, edges):
+    """For each fold, configuration, alpha and target: standardize with the mean and
+    population SD of all the fold's training rows (constant dimension: SD 1), scale the
+    chunks, fit ridge with an intercept on the training rows where the target is
+    observed, predict the validation rows where it is observed, R^2 around their mean."""
+    K = int(folds.max()) + 1
+    out = np.full((K, len(configs), len(alphas), Y.shape[1]), np.nan)
+    for f in range(K):
+        tr, va = rows[folds != f], rows[folds == f]
+        Xt = X[tr].astype(np.float64)
+        mu, sd = Xt.mean(axis=0), Xt.std(axis=0)
+        sd[sd == 0] = 1.0
+        for c, (w, g) in enumerate(configs):
+            s = scale_vector(w, g, edges)
+            Ztr = (X[tr, :w].astype(np.float64) - mu[:w]) / sd[:w] * s
+            Zva = (X[va, :w].astype(np.float64) - mu[:w]) / sd[:w] * s
+            for v in range(Y.shape[1]):
+                ot, ov = ~np.isnan(Y[tr, v]), ~np.isnan(Y[va, v])
+                if ot.sum() < 2 or ov.sum() < 2:
+                    continue
+                Zt, yt = Ztr[ot], Y[tr, v][ot]
+                zb, yb = Zt.mean(axis=0), yt.mean()
+                Zc, yc = Zt - zb, yt - yb
+                yv = Y[va, v][ov]
+                sst = ((yv - yv.mean()) ** 2).sum()
+                if sst <= 1e-12 * (yv ** 2).sum():
+                    continue
+                ZtZ, Zty = Zc.T @ Zc, Zc.T @ yc
+                for k, a in enumerate(alphas):
+                    wv = np.linalg.solve(ZtZ + a * np.eye(w), Zty)
+                    pred = yb + (Zva[ov] - zb) @ wv
+                    out[f, c, k, v] = 1 - ((pred - yv) ** 2).sum() / sst
+    return out
+
+
+def synthetic(n=900, d=256, V=10, seed=0):
+    """Float16 inputs with uneven means and spreads plus one constant dimension; targets
+    linear in the inputs plus noise, with missingness patterns and edge cases."""
+    rng = np.random.default_rng(seed)
+    means = rng.uniform(-3, 10, d)
+    spreads = rng.uniform(0.05, 5, d)
+    Xf = means + spreads * rng.standard_normal((n, d))
+    Xf[:, 70] = 2.5                                        # constant dimension
+    X = Xf.astype(np.float16)
+    Z = (X.astype(np.float64) - X.astype(np.float64).mean(0)) / np.where(
+        X.astype(np.float64).std(0) > 0, X.astype(np.float64).std(0), 1)
+    B = rng.standard_normal((d, V)) * (rng.uniform(size=(d, V)) < 0.1)
+    Y = Z @ B + 0.5 * rng.standard_normal((n, V)) + rng.uniform(-2, 11, V)
+    folds_all = np.arange(n) % 4
+    rng.shuffle(folds_all)
+    pool = np.sort(rng.choice(n, size=int(0.9 * n), replace=False))  # rest: test tracts
+    folds = folds_all[pool]
+    if V >= 10:  # the edge cases need targets 4-9
+        miss_a = rng.uniform(size=n) < 0.05                # targets 4 and 5 share this
+        Y[miss_a, 4] = np.nan; Y[miss_a, 5] = np.nan
+        Y[rng.uniform(size=n) < 0.10, 6] = np.nan          # target 6: its own pattern
+        f0 = pool[folds == 0]
+        Y[f0[: len(f0) // 2], 7] = np.nan                  # target 7: half of fold 0 missing
+        Y[f0[1:], 8] = np.nan                              # target 8: one row left in fold 0
+        f2 = pool[folds == 2]
+        Y[f2, 9] = 4.0                                     # target 9: constant in fold 2
+    return X, Y, pool, folds
+
+
+# ---------------------------------------------------------------------------------------
+# ridge_cp
+# ---------------------------------------------------------------------------------------
+def ridge_tests():
+    X, Y, pool, folds = synthetic()
+    configs = [(64, 1.0), (128, 1.0), (256, 1.0), (256, 10.0), (256, 1000.0)]
+    R2, n_val = R.cross_validate(X, Y, pool, folds, configs, log=lambda *_: None)
+    ref = direct_r2(X, Y, pool, folds, configs, R.ALPHAS, EDGES_256)
+    same_nan = np.array_equal(np.isnan(R2), np.isnan(ref))
+    both = np.isfinite(R2) & np.isfinite(ref)
+    diff = float(np.abs(R2[both] - ref[both]).max()) if both.any() else float("nan")
+    ok("R1 every CV R^2 equals a direct solve on the actual rows (5 configs x 21 alphas x "
+       f"10 targets x 4 folds; max difference {diff:.1e})",
+       same_nan and diff < 1e-8,
+       f"same NaN pattern: {same_nan}; max diff {diff}; worst at "
+       f"{np.unravel_index(np.nanargmax(np.where(both, np.abs(R2 - ref), np.nan)), R2.shape)}")
+    ok("R2 edge cases come out NaN where they must: one validation row (target 8, fold 0); "
+       "constant validation target (target 9, fold 2)",
+       np.isnan(R2[0, :, :, 8]).all() and np.isnan(R2[2, :, :, 9]).all()
+       and np.isfinite(R2[1, :, :, 8]).all() and np.isfinite(R2[0, :, :, 9]).all())
+    ok("R3 n_val counts the observed validation rows per fold and target",
+       all(n_val[f, v] == int((~np.isnan(Y[pool[folds == f], v])).sum())
+           for f in range(4) for v in range(10)))
+    ok("R4 targets missing in the same rows share one pattern; others get their own",
+       sorted(len(T) for T, _ in R.missingness_patterns(Y[pool])) == [1, 1, 1, 2, 5])  # 0-3 and 9; 4-5; 6; 7; 8
+
+    ok("R5 chunk scaling: MIND's 7 chunks at full width get gamma^(-j/2)",
+       np.allclose(R.chunk_scale(3072, 100.0)[[0, 63, 64, 127, 128, 2047, 2048, 3071]],
+                   [1, 1, 0.1, 0.1, 0.01, 1e-5, 1e-6, 1e-6]))
+    ok("R6 D6's 11 configurations; widths must be MIND widths",
+       R.d6_configs(3072) == [(64, 1.0), (128, 1.0), (256, 1.0), (512, 1.0), (1024, 1.0),
+                              (2048, 1.0), (3072, 1.0), (3072, 3.0), (3072, 10.0),
+                              (3072, 100.0), (3072, 1000.0)]
+       and len(R.ALPHAS) == 21 and np.isclose(R.ALPHAS[0], 1e-4) and np.isclose(R.ALPHAS[-1], 1e6))
+    try:
+        R.chunk_edges(100); bad = False
+    except ValueError:
+        bad = True
+    ok("R7 a width that isn't one of MIND's nested widths is rejected", bad)
+
+    # selection, on a hand-made score array: 3 folds, 1 config, 3 alphas, 2 targets
+    S = np.array([[[[0.1, 0.5], [0.3, 0.4], [0.2, np.nan]]],
+                  [[[0.4, 0.5], [0.2, 0.6], [0.1, np.nan]]],
+                  [[[0.0, 0.2], [0.5, 0.3], [0.9, np.nan]]]])  # (K=3, C=1, A=3, V=2)
+    sel = R.select(S)
+    # target 0: fold means per alpha = [0.1667, 0.3333, 0.4] -> alpha 2, score 0.4
+    # held-out fold: f0 -> others [0.2, 0.35, 0.5] -> a2 -> 0.2; f1 -> others [0.05, 0.4,
+    # 0.55] -> a2 -> 0.1; f2 -> others [0.25, 0.25, 0.15] -> a0 (first max) -> 0.0
+    exp0 = np.mean([0.2, 0.1, 0.0])
+    ok("R8 alpha selection: all-fold (optimistic) and held-out-fold scores",
+       np.isclose(sel["r2_all_folds"][0, 0], 0.4) and sel["best_alpha_index"][0, 0] == 2
+       and np.isclose(sel["r2_heldout_fold"][0, 0], exp0)
+       and np.isclose(sel["r2_all_folds"][0, 1], np.mean([0.4, 0.6, 0.3])), sel)
+    # fold_sd: a float32 constant whose variance-from-sums leaves positive rounding noise
+    n = 82000
+    c = np.float64(np.float32(123.456))
+    s1 = np.array([n * c]); G1 = np.array([[n * c * c * (1 + 4e-16)]])  # residue > 0
+    var_resid = G1[0, 0] / n - (s1[0] / n) ** 2
+    sd = R.fold_sd(n, s1, G1, np.array([c]), np.array([c]))
+    ok("R8b a constant feature gets SD 1 even when its computed variance has positive "
+       f"rounding residue ({var_resid:.1e})", var_resid > 0 and sd[0] == 1.0, sd)
+
+    ok("R9 weighted mean renormalizes over targets with a score",
+       np.isclose(R.weighted_mean(np.array([0.5, np.nan, 0.1]), np.array([0.5, 0.3, 0.2])),
+                  (0.25 + 0.02) / 0.7))
+
+    # full width: all 7 chunks, one configuration, a few alphas
+    Xb, Yb, poolb, foldsb = synthetic(n=500, d=3072, V=3, seed=5)
+    poolb = poolb[:400]; foldsb = (np.arange(400) % 2)
+    alphas = R.ALPHAS[[0, 10, 20]]
+    R2b, _ = R.cross_validate(Xb, Yb, poolb, foldsb, [(3072, 10.0)], alphas, log=lambda *_: None)
+    refb = direct_r2(Xb, Yb, poolb, foldsb, [(3072, 10.0)], alphas, R.MIND_EDGES)
+    bothb = np.isfinite(R2b) & np.isfinite(refb)
+    diffb = float(np.abs(R2b[bothb] - refb[bothb]).max())
+    ok(f"R10 full 3072-d input, gamma 10 over all 7 chunks, matches the direct solve "
+       f"(max difference {diffb:.1e})",
+       np.array_equal(np.isnan(R2b), np.isnan(refb)) and diffb < 1e-8, diffb)
+
+
+# ---------------------------------------------------------------------------------------
+# data.py
+# ---------------------------------------------------------------------------------------
+REGIONS = {"06": "West", "48": "South", "36": "Northeast", "17": "Midwest", "12": "South",
+           "42": "Northeast", "39": "Midwest", "53": "West", "13": "South", "26": "Midwest",
+           "04": "West", "25": "Northeast"}
+
+
+def emb_of(geoids, d=256):
+    """Deterministic embedding per GEOID, so alignment can be verified."""
+    out = np.empty((len(geoids), d), dtype=np.float16)
+    for i, g in enumerate(geoids):
+        out[i] = np.random.default_rng(int(g) % (2 ** 32)).standard_normal(d).astype(np.float16)
+    return out
+
+
+class Repo:
+    """A data/ layout with synthetic tract, variables, cache and report files."""
+
+    def __init__(self, root: Path, n_per_state=None, d=256):
+        self.root = root
+        self.acs = root / "data" / "processed" / "ACS"; self.acs.mkdir(parents=True)
+        self.mind = root / "data" / "processed" / "mind_embeddings"; self.mind.mkdir(parents=True)
+        rng = np.random.default_rng(3)
+        sizes = n_per_state or {"06": 90, "48": 70, "36": 50, "17": 45, "12": 40, "42": 35,
+                                "39": 30, "53": 28, "13": 26, "26": 24, "04": 22, "25": 20}
+        rows = []
+        for st, k in sizes.items():
+            for i in range(k):
+                rows.append({"GEOID": f"{st}001{i:06d}", "state_fips": st,
+                             "region": REGIONS[st], "division": "x",
+                             "puma_id": f"{st}{i // 10:05d}", "lat": 35 + rng.uniform(),
+                             "lon": -100 + rng.uniform()})
+        tr = pd.DataFrame(rows)
+        n = len(tr)
+        tr["T1_002"] = rng.uniform(0.1, 0.5, n)            # composition table T1: 2 leaves
+        tr["T1_003"] = 1 - tr["T1_002"]
+        tr["T2_002"] = rng.uniform(0, 1, n)                # table T2: 1 leaf (rate)
+        tr.loc[5:9, "T2_002"] = np.nan                     # missing in a few tracts
+        tr["M_001"] = rng.uniform(20000, 90000, n)         # a median
+        tr.loc[3, "M_001"] = 0.0                           # nonpositive -> NaN after log
+        tr["pop_density"] = rng.uniform(10, 5000, n)
+        self.tracts = tr
+        tr.to_parquet(self.acs / "acs_tracts_filtered.parquet", index=False)
+        pd.DataFrame([
+            dict(variable_id="T1_001", table="T1", family="demographics", kind="count",
+                 transform="none", is_target=False),
+            dict(variable_id="T1_002", table="T1", family="demographics", kind="rate",
+                 transform="rate", is_target=True),
+            dict(variable_id="T1_003", table="T1", family="demographics", kind="rate",
+                 transform="rate", is_target=True),
+            dict(variable_id="T2_002", table="T2", family="housing", kind="rate",
+                 transform="rate", is_target=True),
+            dict(variable_id="M_001", table="M", family="economic", kind="median",
+                 transform="log", is_target=True),
+            dict(variable_id="pop_density", table="derived", family="housing", kind="derived",
+                 transform="log", is_target=True),
+        ]).to_csv(self.acs / "variables.csv", index=False)
+        (self.acs / "BUILD_INFO.txt").write_text(
+            "Built: x\nSettings ID: abc123 (acs_slice.py def)\nStates: all 49\n")
+        order = np.random.default_rng(1).permutation(n)    # cache rows in a different order
+        g = tr["GEOID"].to_numpy(dtype=str)[order]
+        np.savez(self.mind / "mind_cache.npz", geoid=g, embedding=emb_of(g, d),
+                 lat=tr["lat"].to_numpy()[order], lon=tr["lon"].to_numpy()[order])
+        (self.mind / "mind_cache_check.txt").write_text("Result: PASS (0 failed, 0 warnings)\n")
+
+    def paths(self):
+        return dict(tracts_path=self.acs / "acs_tracts_filtered.parquet",
+                    variables_path=self.acs / "variables.csv",
+                    cache_path=self.mind / "mind_cache.npz")
+
+
+def raises(fn, text):
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fn()
+    except D.LoadError as e:
+        return text in str(e)
+    return False
+
+
+def data_tests(tmp: Path):
+    rp = Repo(tmp / "repo")
+    P = rp.paths()
+    with warnings.catch_warnings(record=True) as wlist:
+        warnings.simplefilter("always")
+        ds = D.load_dataset(**P, dev_test_states=["36", "13"])
+    ok("L1 loads, and each tract's embedding is its own (cache rows joined by GEOID, not "
+       "position)", np.array_equal(ds.X, emb_of(ds.tracts["GEOID"].to_numpy(dtype=str)))
+       and len(ds.tracts) == len(rp.tracts) and not wlist, [str(w.message) for w in wlist])
+
+    t = ds.targets.set_index("variable_id")
+    j = {v: i for i, v in enumerate(ds.targets["variable_id"])}
+    ok("L2 transforms: rates as is, medians and density logged, nonpositive -> NaN",
+       np.allclose(ds.Y[:, j["T1_002"]], rp.tracts["T1_002"])
+       and np.isnan(ds.Y[3, j["M_001"]]) and np.isclose(ds.Y[4, j["M_001"]], np.log(rp.tracts.loc[4, "M_001"]))
+       and np.allclose(ds.Y[:, j["pop_density"]], np.log(rp.tracts["pop_density"]))
+       and np.isnan(ds.Y[5:10, j["T2_002"]]).all())
+    ok("L3 U2 table weights: each table one unit, normalized (T1's two leaves share one)",
+       np.isclose(t["weight"].sum(), 1) and np.isclose(t.loc["T1_002", "weight"], 0.125)
+       and np.isclose(t.loc["M_001", "weight"], 0.25) and np.isclose(t.loc["pop_density", "weight"], 0.25)
+       and "T1_001" not in t.index)
+    uni = D.load_dataset(**P, dev_test_states=["36"], weights="uniform", hash_inputs=False)
+    ok("L4 uniform weights", np.allclose(uni.targets["weight"], 0.2))
+    fam = D.load_dataset(**P, dev_test_states=["36"], exclude_families=["housing"], hash_inputs=False)
+    ok("L5 excluding a family drops its targets and renormalizes the weights",
+       set(fam.targets["family"]) == {"demographics", "economic"} and fam.Y.shape[1] == 3
+       and np.isclose(fam.targets["weight"].sum(), 1)
+       and raises(lambda: D.load_dataset(**P, dev_test_states=["36"], exclude_families=["nope"]),
+                  "matches no target family"))
+
+    tr = ds.tracts
+    test_rows = tr["state_fips"].isin(["36", "13"])
+    fold_of_state = tr[~test_rows].groupby("state_fips")["cv_fold"].nunique()
+    st_fold = tr[~test_rows].groupby("state_fips").agg(f=("cv_fold", "first"), r=("region", "first"))
+    spread = all(g["f"].nunique() == min(len(g), 5) for _, g in st_fold.groupby("r"))
+    ca_tx = st_fold["f"].reindex(["06", "48"])
+    ds2 = D.load_dataset(**P, dev_test_states=["36", "13"], hash_inputs=False)
+    ok("L6 dev split: test states are 'test' with no fold; each state sits in one fold; CA "
+       "and TX in different folds; each region's states spread over as many folds as "
+       "possible (U3); repeatable",
+       (tr.loc[test_rows, "role"] == "test").all() and (tr.loc[test_rows, "cv_fold"] == -1).all()
+       and (tr.loc[~test_rows, "role"] == "train").all() and (fold_of_state == 1).all()
+       and ca_tx["06"] != ca_tx["48"] and spread
+       and tr["cv_fold"].equals(ds2.tracts["cv_fold"])
+       and ds.info["split"]["source"] == "DEV", st_fold.to_string())
+
+    # national-sized: 4 regions x 9 states, so every fold can get every region
+    rng = np.random.default_rng(11)
+    fake = []
+    for r_i, region in enumerate(["Northeast", "Midwest", "South", "West"]):
+        for k in range(9):
+            st = f"{10 + r_i * 9 + k:02d}"
+            size = 9000 if st == "37" else 7000 if st == "28" else int(rng.integers(300, 3500))
+            fake += [{"GEOID": f"{st}001{i:06d}", "state_fips": st, "region": region}
+                     for i in range(size)]
+    fake = pd.DataFrame(fake)
+    dsp = D.make_dev_split(fake, ["10", "19"], 5, 0).merge(fake, on="GEOID")
+    trn = dsp[dsp["role"] == "train"]
+    regions_per_fold = trn.groupby("cv_fold")["region"].nunique()
+    sizes = trn.groupby("cv_fold").size()
+    big2 = trn[trn["state_fips"].isin(["37", "28"])].groupby("state_fips")["cv_fold"].first()
+    ok("L6b dev split on 36 states: every fold has every region, the two largest states are "
+       f"in different folds, fold sizes within 25% of each other ({sizes.min():,}-{sizes.max():,})",
+       (regions_per_fold == 4).all() and big2["37"] != big2["28"]
+       and sizes.max() / sizes.min() < 1.25, (regions_per_fold.to_dict(), sizes.to_dict()))
+
+    # split files
+    sp = rp.tracts[["GEOID", "state_fips"]].copy()
+    sp["role"] = np.where(sp["state_fips"] == "36", "test", "train")
+    sp["cv_fold"] = np.where(sp["role"] == "train", sp["state_fips"].astype(int) % 3, -1)
+    sp.loc[sp.index[:3], ["role", "cv_fold"]] = ["heldout", -1]
+    extra = pd.DataFrame({"GEOID": ["99999999999"], "state_fips": ["99"], "role": ["train"],
+                          "cv_fold": [0]})
+    good = pd.concat([sp, extra])
+    _, fold_ids = np.unique(good["cv_fold"].where(good["cv_fold"] >= 0), return_inverse=True)
+    good["cv_fold"] = np.where(good["cv_fold"] >= 0, good["cv_fold"], -1)
+    good.drop(columns="state_fips").to_parquet(tmp / "split.parquet", index=False)
+    dsf = D.load_dataset(**P, split_file=tmp / "split.parquet")
+    ok("L7 split file: roles and folds joined by GEOID; tracts not in the tract file ignored",
+       (dsf.tracts["role"].iloc[:3] == "heldout").all() and len(dsf.tracts) == len(rp.tracts)
+       and dsf.info["split"]["source"] == "file" and len(dsf.info["split"]["sha256"]) == 64)
+
+    def bad_split(edit, name):
+        s2 = good.drop(columns="state_fips").copy()
+        edit(s2)
+        s2.to_parquet(tmp / f"{name}.parquet", index=False)
+        return tmp / f"{name}.parquet"
+
+    nyc = rp.tracts.index[rp.tracts["state_fips"] == "36"][0]
+    cases = [
+        ("a filtered tract missing from the split",
+         bad_split(lambda s: s.drop(s.index[10], inplace=True), "miss"), "have no role"),
+        ("a train tract in a test state",
+         bad_split(lambda s: s.loc.__setitem__((s["GEOID"] == rp.tracts.loc[nyc + 1, "GEOID"],
+                                                ["role", "cv_fold"]), ["train", 0]), "leak"),
+         "train tracts are in test states"),
+        ("a train tract without a fold",
+         bad_split(lambda s: s.loc.__setitem__((s.index[20], "cv_fold"), -1), "nofold"),
+         "without a CV fold"),
+        ("an unknown role", bad_split(lambda s: s.loc.__setitem__((s.index[20], "role"), "val"), "role"),
+         "aren't among"),
+    ]
+    for label, path, text in cases:
+        ok(f"L8 split file refused: {label}",
+           raises(lambda: D.load_dataset(**P, split_file=path), text))
+
+    # read-side guards
+    (rp.acs / "BUILD_INFO.txt").rename(rp.acs / "BUILD_INFO.bak")
+    no_bi = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "didn't finish")
+    with warnings.catch_warnings(record=True) as wl:
+        warnings.simplefilter("always")
+        D.load_dataset(**P, dev_test_states=["36"], allow_incomplete_build=True, hash_inputs=False)
+    (rp.acs / "BUILD_INFO.bak").rename(rp.acs / "BUILD_INFO.txt")
+    (rp.acs / "BUILD_INFO.txt").write_text("States: SUBSET, 2 of 49\n")
+    subset = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "SUBSET")
+    (rp.acs / "BUILD_INFO.txt").write_text("Settings ID: abc123 (x)\nStates: all 49\n")
+    ok("L9 missing BUILD_INFO.txt or a SUBSET build is refused (override only warns)",
+       no_bi and subset and any("didn't finish" in str(w.message) for w in wl))
+
+    (rp.mind / "mind_cache_check.txt").write_text("Result: FAIL (1 failed)\n")
+    failed = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "says FAIL")
+    (rp.mind / "mind_cache_check.txt").unlink()
+    with warnings.catch_warnings(record=True) as wl:
+        warnings.simplefilter("always")
+        D.load_dataset(**P, dev_test_states=["36"], hash_inputs=False)
+    (rp.mind / "mind_cache_check.txt").write_text("Result: PASS\n")
+    (rp.mind / "mind_cache_spotcheck.txt").write_text("Result: FAIL; rebuild it\n")
+    spot = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "says FAIL")
+    (rp.mind / "mind_cache_spotcheck.txt").unlink()
+    ok("L10 a failed cache check or spot check is refused; an unchecked cache warns",
+       failed and spot and any("check_mind_cache.py" in str(w.message) for w in wl))
+
+    z = dict(np.load(rp.mind / "mind_cache.npz"))
+    keep = dict(z)
+    z2 = {k: v[1:] for k, v in z.items()}
+    np.savez(rp.mind / "mind_cache.npz", **z2)
+    miss_emb = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "no MIND embedding")
+    z3 = dict(keep); z3["lat"] = z3["lat"].copy(); z3["lat"][0] += 0.01
+    np.savez(rp.mind / "mind_cache.npz", **z3)
+    stale = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "stale cache")
+    z4 = dict(keep); z4["embedding"] = z4["embedding"].copy(); z4["embedding"][0, 0] = np.nan
+    np.savez(rp.mind / "mind_cache.npz", **z4)
+    nan_emb = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "NaN/inf")
+    np.savez(rp.mind / "mind_cache.npz", **keep)
+    ok("L11 a tract without an embedding, a stale cache, or NaN embeddings are refused",
+       miss_emb and stale and nan_emb)
+    digest = D.sha256_file(rp.mind / "mind_cache.npz")
+    (rp.mind / "mind_cache_check.txt").write_text(f"INFO  file  sha256 {'0' * 64}\nResult: FAIL\n")
+    with warnings.catch_warnings(record=True) as wl:
+        warnings.simplefilter("always")
+        stale_ok = D.load_dataset(**P, dev_test_states=["36"], hash_inputs=False)
+    stale_warned = any("different cache file" in str(w.message) for w in wl) and \
+        any("no current mind_cache_check.txt" in str(w.message) for w in wl)
+    (rp.mind / "mind_cache_check.txt").write_text(f"INFO  file  sha256 {digest}\nResult: FAIL\n")
+    current_fail = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "says FAIL")
+    (rp.mind / "mind_cache_check.txt").write_text(f"INFO  file  sha256 {digest}\nResult: PASS\n")
+    with warnings.catch_warnings(record=True) as wl2:
+        warnings.simplefilter("always")
+        D.load_dataset(**P, dev_test_states=["36"], hash_inputs=False)
+    ok("L14 a report for another cache file is ignored with a warning; one for this file "
+       "applies (FAIL refuses, PASS loads quietly)",
+       stale_ok is not None and stale_warned and current_fail
+       and stale_ok.info["cache_reports"]["mind_cache_check.txt"] == "STALE" and not wl2,
+       [str(w.message) for w in wl2])
+
+    ok("L12 giving both or neither of split_file and dev_test_states is refused",
+       raises(lambda: D.load_dataset(**P), "exactly one")
+       and raises(lambda: D.load_dataset(**P, split_file=tmp / "split.parquet",
+                                         dev_test_states=["36"]), "exactly one"))
+    ok("L13 provenance: settings ID from BUILD_INFO, input hashes, split description",
+       ds.info["settings_id"] == "abc123 (acs_slice.py def)"
+       and set(ds.info["sha256"]) == {"tracts", "variables", "cache"}
+       and ds.info["split"]["test_states"] == ["13", "36"])
+    return rp
+
+
+# ---------------------------------------------------------------------------------------
+# run_ridge_baseline.py end to end
+# ---------------------------------------------------------------------------------------
+def runner_tests(tmp: Path, rp: Repo):
+    code = rp.root / "src" / "modeling"
+    code.mkdir(parents=True)
+    for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py"):
+        shutil.copy(HERE / f, code / f)
+
+    def run(*argv):
+        r = subprocess.run([sys.executable, "run_ridge_baseline.py", *map(str, argv)], cwd=code,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    runs = rp.root / "data" / "runs"
+    rc, log = run("--dev-test-states", "36,13", "--dry-run")
+    ok("E1 --dry-run prints the plan and an estimate and writes nothing",
+       rc == 0 and "estimated CV time" in log and "Dry run: nothing written" in log
+       and not runs.exists(), log)
+
+    rc, log = run("--dev-test-states", "36,13", "--widths", "64,128,256", "--gammas", "1,10")
+    arts = sorted(runs.glob("*/artifacts")) if runs.exists() else []
+    good = rc == 0 and len(arts) == 1
+    if good:
+        a = arts[0]
+        info = json.loads((a / "run_info.json").read_text())
+        sc = np.load(a / "scores.npz", allow_pickle=False)
+        summ = pd.read_csv(a / "summary.csv")
+        sel = R.select(sc["R2"])
+        recomputed = [R.weighted_mean(sel["r2_heldout_fold"][c], sc["weights"])
+                      for c in range(len(sc["configs"]))]
+        good = (("-ridge-dev-state-" in a.parent.name) and info["data"]["split"]["source"] == "DEV"
+                and "DEV SPLIT" in (a / "report.txt").read_text()
+                and [tuple(x) for x in sc["configs"]] == [(64, 1), (128, 1), (256, 1), (256, 10)]
+                and np.allclose(summ["r2_heldout_fold_selection"], recomputed)
+                and info["data"]["settings_id"].startswith("abc123")
+                and len(pd.read_csv(a / "per_target.csv")) == 5)
+    ok("E2 a dev run writes labeled artifacts whose tables recompute from scores.npz", good, log)
+
+    rc, log = run("--dev-test-states", "36,13", "--widths", "256", "--gammas", "1", "--cv", "random")
+    ok("E3 --cv random runs over the same training pool",
+       rc == 0 and len(list(runs.glob("*-ridge-dev-random-*"))) == 1, log)
+
+    rc, log = run("--dev-test-states", "36,13", "--widths", "100")
+    ok("E4 a width that isn't a MIND width stops the run", rc != 0 and "nested widths" in log, log)
+
+
+def config_tests():
+    import run_ridge_baseline as M
+    c = M.build_configs
+    ok("M1 --widths are truncation configs, --gammas penalty configs, nothing else added",
+       len(c(3072, None, None)) == 11 and c(3072, [256], None) == [(256, 1.0)]
+       and c(3072, None, [1.0, 10.0]) == [(3072, 1.0), (3072, 10.0)]
+       and c(3072, [3072], [1.0, 10.0]) == [(3072, 1.0), (3072, 10.0)])
+    exits = []
+    for args in (([100], None), ([4096], None), (None, [0.0]), (None, [-3.0])):
+        try:
+            c(3072, *args); exits.append(False)
+        except SystemExit:
+            exits.append(True)
+    ok("M2 a width that isn't a MIND width, wider than the cache, or a gamma <= 0 is refused",
+       all(exits), exits)
+
+
+def main():
+    tmp = Path(tempfile.mkdtemp(prefix="modeling_test_"))
+    try:
+        ridge_tests()
+        config_tests()
+        rp = data_tests(tmp)
+        runner_tests(tmp, rp)
+    except Exception:
+        RESULTS.append(False)
+        print(f"FAIL crashed after {NAMES[-1] if NAMES else 'setup'}:\n" + traceback.format_exc())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\n{sum(RESULTS)} of {len(RESULTS)} tests passed")
+    sys.exit(0 if all(RESULTS) else 1)
+
+
+if __name__ == "__main__":
+    main()
