@@ -126,6 +126,8 @@ The rule:
   stable per-state R^2, while the test share stays near 10% and CA, TX, FL and NY stay
   in training.
 - **Divisions:** a region with two slots takes them from different divisions.
+- **DC** is below the floor, so it's never a test state; it stays in training and the CV
+  folds (South). That settles the open DC question (U3, #30).
 - **The draw:** SHA-256 of the seed and the pool picks one of the valid sets.
 
 The dry run shows everything except the draw, so nobody can try seeds until they like

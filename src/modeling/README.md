@@ -62,6 +62,13 @@ one core with ~15 patterns, and less on a multi-core laptop. `--dry-run` times o
 eigendecomposition on your machine and estimates the run; at full scale its estimate
 was within 3% of the measured time.
 
+For `--test-states-file` and `--dev-test-states`, the CV folds are built here by U3's
+greedy rule: `--n-folds` (default 5) and `--fold-seed` (ties only; default 0), recorded in
+`run_info.json`. A `--split-file` brings its own folds. The report marks the
+configuration with the highest score. It is picked on the same folds, so as a single
+"best configuration" number it is slightly optimistic: say so where you report it, or
+list every configuration.
+
 The example dev test states are placeholders, not a proposal. Dev runs are labeled DEV
 in the run folder name and the report. Their split has no held-out PUMAs or buffers
 (U4), so their numbers are for development only.

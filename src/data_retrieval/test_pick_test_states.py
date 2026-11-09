@@ -75,7 +75,7 @@ def tests(tmp: Path):
        and "South:" in log and "-> 2 slot(s)" in log and "valid sets of 5" in log
        and not out.exists(), log)
 
-    rc, log = run("--tracts", tr, "--out", out, "--lock", "--seed", 20261108)
+    rc, log = run("--tracts", tr, "--out", out, "--lock", "--seed", 12345)
     rec = json.loads(out.read_text()) if out.exists() else {}
     st = rec.get("test_states", [])
     regions = [REGIONS[s][0] for s in st]
@@ -88,18 +88,28 @@ def tests(tmp: Path):
        and {r: regions.count(r) for r in set(regions)} == {"South": 2, "West": 1,
                                                           "Midwest": 1, "Northeast": 1}
        and len(set(south_div)) == 2 and in_band and abs(rec["test_share"] - share) < 1e-4
-       and rec["locked"] is True and rec["seed"] == 20261108, log)
+       and rec["locked"] is True and rec["seed"] == 12345, log)
 
     canonical = json.dumps({"seed": rec["seed"], "allocation": rec["allocation"],
                             "pool": rec["eligible_pool"], "min_tracts": 500,
                             "max_tracts": 3500}, sort_keys=True)
     by_hand = int(hashlib.sha256(canonical.encode()).hexdigest(), 16) % rec["n_valid_sets"]
     out2 = tmp / "splits2" / "test_states.json"
-    rc2, _ = run("--tracts", tr, "--out", out2, "--lock", "--seed", 20261108)
+    rc2, _ = run("--tracts", tr, "--out", out2, "--lock", "--seed", 12345)
     rec2 = json.loads(out2.read_text()) if out2.exists() else {}
     ok("P3 the draw is reproducible: recomputed by hand from the record, and the same seed "
        "gives the same states again", by_hand == rec["drawn_index"] and rc2 == 0
        and rec2.get("test_states") == st)
+
+    sys.path.insert(0, str(HERE.parent / "modeling"))
+    try:
+        import data as loader
+        got, _ = loader.read_test_states_file(out)
+        same = got == sorted(st)
+    except Exception as e:  # noqa: BLE001
+        same = f"{type(e).__name__}: {e}"
+    ok("P11 the lock file is what the training loader reads (src/modeling/data.py)",
+       same is True, same)
 
     before = out.read_text()
     rc, log = run("--tracts", tr, "--out", out, "--lock", "--seed", 7)

@@ -134,8 +134,11 @@ def main():
                           "rule, no held-out PUMAs yet (labeled LOCKED)")
     src.add_argument("--dev-test-states", help="comma-separated FIPS codes for a placeholder "
                                                "split (development only; labeled DEV)")
-    p.add_argument("--dev-folds", type=int, default=5)
-    p.add_argument("--dev-seed", type=int, default=0)
+    p.add_argument("--n-folds", "--dev-folds", dest="dev_folds", type=int, default=5, metavar="K",
+                   help="state-grouped CV folds built for --test-states-file and "
+                        "--dev-test-states (a --split-file brings its own folds)")
+    p.add_argument("--fold-seed", "--dev-seed", dest="dev_seed", type=int, default=0, metavar="SEED",
+                   help="breaks ties in that fold assignment (U3's greedy rule)")
     p.add_argument("--cv", choices=["state", "random"], default="state")
     p.add_argument("--random-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0, help="seed for --cv random")
@@ -269,9 +272,12 @@ def main():
         lines.append(f"  width {s['width']:>4}, gamma {s['gamma']:>6g}: "
                      f"{s['r2_heldout_fold_selection']:.4f} +- {s['se_jackknife']:.4f} "
                      f"[{s['r2_all_fold_selection']:.4f}]  ({s['n_targets_scored']} targets)"
-                     + ("  <- best" if c == best_c else ""))
+                     + ("  <- highest" if c == best_c else ""))
     fam = ds.targets["family"].to_numpy()
-    lines += ["", f"By family, best configuration (width {configs[best_c][0]}, gamma "
+    lines += ["  (\"highest\" is picked on these same folds, so as a single best-configuration "
+              "number it is slightly optimistic: say so where it is reported, or list every "
+              "configuration)",
+              "", f"By family, highest configuration (width {configs[best_c][0]}, gamma "
                   f"{configs[best_c][1]:g}):"]
     for fm in sorted(set(fam)):
         m = fam == fm

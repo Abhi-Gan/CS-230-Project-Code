@@ -258,7 +258,9 @@ def select(SSE: np.ndarray, SST: np.ndarray):
 def jackknife_se(sse_sel: np.ndarray, sst_sel: np.ndarray, weights: np.ndarray) -> float:
     """Jackknife standard error over folds of the weighted mean pooled R^2, for one
     configuration (sse_sel, sst_sel: (K, V) from select()). Each fold is left out in turn
-    and the pooled mean recomputed; with only 5 folds this is a rough guide."""
+    and the pooled mean recomputed. Approximate: the other folds keep the alphas chosen
+    with all folds present, rather than reselecting; with only 5 folds it is a rough guide
+    either way."""
     K = sse_sel.shape[0]
     if K < 2:
         return float("nan")
