@@ -10,7 +10,10 @@ Usage:
     # development run on a placeholder split (results labeled DEV)
     python run_ridge_baseline.py --dev-test-states 04,13,17,37,42
 
-    # real run on the C4 split file (once test states are locked)
+    # milestone run: the locked test states (pick_test_states.py), folds by U3's rule
+    python run_ridge_baseline.py --test-states-file ../../data/processed/splits/test_states.json
+
+    # final experiments: the C4 split file (build_splits.py, with held-out PUMAs)
     python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet
 
     # random-tract folds over the same training pool (U4's correlogram; the random vs
@@ -35,8 +38,9 @@ folds (optimistic, since the same folds choose and score), and per fold on the o
 folds (closer to honest). Report the second; the first shows how much selection
 inflates it. Means over targets use the U2 weights (--weights, default "table").
 
-Output, in data/runs/<run id>/artifacts/ (run id = UTC time, "ridge", "dev" for a dev
-split, the CV type and a random suffix, e.g. 20261109-031500-ridge-dev-state-1a2b3c;
+Output, in data/runs/<run id>/artifacts/ (run id = UTC time, "ridge", "dev" or "locked"
+for those split sources, the CV type and a random suffix, e.g.
+20261109-031500-ridge-locked-state-1a2b3c;
 like src/poc/'s run folders):
     report.txt       the summary, human-readable
     summary.csv      one row per configuration: weighted mean R^2 both ways, SE over
@@ -121,6 +125,9 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--split-file", type=Path, help="C4 split file (see data.py for format)")
+    src.add_argument("--test-states-file", type=Path,
+                     help="locked test states from pick_test_states.py; CV folds by U3's "
+                          "rule, no held-out PUMAs yet (labeled LOCKED)")
     src.add_argument("--dev-test-states", help="comma-separated FIPS codes for a placeholder "
                                                "split (development only; labeled DEV)")
     p.add_argument("--dev-folds", type=int, default=5)
@@ -145,10 +152,12 @@ def main():
 
     t_start = time.time()
     ds = D.load_dataset(args.tracts, args.variables, args.cache, split_file=args.split_file,
+                        test_states_file=args.test_states_file,
                         dev_test_states=parse_list(args.dev_test_states, str),
                         dev_folds=args.dev_folds, dev_seed=args.dev_seed,
                         exclude_families=args.exclude_family, weights=args.weights)
-    dev = ds.info["split"]["source"] == "DEV"
+    source = ds.info["split"]["source"]
+    dev, locked = source == "DEV", source == "LOCKED_STATES"
     rows = ds.rows("train")
     if args.cv == "state":
         folds = ds.tracts["cv_fold"].to_numpy()[rows]
@@ -161,9 +170,11 @@ def main():
     patterns = R.missingness_patterns(ds.Y[rows])
     K = int(folds.max()) + 1
 
-    print(f"Split: {ds.info['split']['source']}"
+    print(f"Split: {source}"
           + (f" (placeholder test states {ds.info['split']['test_states']}; no held-out "
-             "PUMAs or buffers)" if dev else f" ({args.split_file})"))
+             "PUMAs or buffers)" if dev else
+             f" (locked test states {ds.info['split']['test_states']}; folds by U3's rule; "
+             "no held-out PUMAs yet)" if locked else f" ({args.split_file})"))
     print(f"Tracts by role: {ds.info['n_tracts_by_role']}; CV: {args.cv}, {K} folds")
     for f in range(K):
         sel = rows[folds == f]
@@ -202,7 +213,8 @@ def main():
     best_c = int(np.nanargmax([s["r2_heldout_fold_selection"] for s in summary]))
 
     run_id = (datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-ridge"
-              + ("-dev" if dev else "") + f"-{args.cv}-" + uuid.uuid4().hex[:6])
+              + ("-dev" if dev else "-locked" if locked else "") + f"-{args.cv}-"
+              + uuid.uuid4().hex[:6])
     out = args.out_root / run_id / "artifacts"
     out.mkdir(parents=True)
     np.savez(out / "scores.npz", R2=R2, n_val=n_val, alphas=R.ALPHAS,
@@ -238,7 +250,10 @@ def main():
 
     lines = [f"Chunked-penalty ridge on MIND (D8): {run_id}",
              "DEV SPLIT: placeholder test states, no held-out PUMAs or buffers; for "
-             "development only" if dev else f"Split file: {args.split_file}",
+             "development only" if dev else
+             f"Locked test states {ds.info['split']['test_states']} ({args.test_states_file}); "
+             "state-grouped CV folds by U3's rule; no held-out PUMAs or buffers yet (U4)"
+             if locked else f"Split file: {args.split_file}",
              f"CV: {args.cv}, {K} folds over {len(rows):,} training-pool tracts; "
              f"{len(ds.targets)} targets, {args.weights} weights",
              "", "Weighted mean R^2 (alpha per target; held-out-fold selection, +- SE over "

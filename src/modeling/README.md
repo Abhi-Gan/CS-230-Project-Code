@@ -30,14 +30,21 @@ never be committed.)
    Each report records the SHA-256 of the cache it checked. The loader refuses a cache
    whose current report says FAIL, warns about one without a current check report, and
    ignores (with a warning) a report written for a different cache file.
-3. A split: the C4 split file, or, until the test states are locked and
-   `build_splits.py` (PR #26) is merged, a dev split (`--dev-test-states`).
+3. A split, one of three:
+   - `--test-states-file`: the lock from `src/data_retrieval/pick_test_states.py`. Use this
+     for the milestone. CV folds are built here by U3's rule, without held-out PUMAs, so
+     the training pool is about 10% larger than in the final split.
+   - `--split-file`: the C4 split file from `build_splits.py` (PR #26), for the final
+     experiments.
+   - `--dev-test-states`: placeholder states, for development only. Choose nothing from
+     its results, since the real test states may be among its training states.
 
 ## Running the ridge baseline
 
     cd src/modeling
     python run_ridge_baseline.py --dev-test-states 04,13,17,37,42 --dry-run   # plan + time estimate
     python run_ridge_baseline.py --dev-test-states 04,13,17,37,42             # dev run
+    python run_ridge_baseline.py --test-states-file ../../data/processed/splits/test_states.json
     python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet
     python run_ridge_baseline.py --split-file ... --cv random                 # random-tract folds
     python run_ridge_baseline.py ... --widths 64,128,256,512,1024,2048,3072   # D5 curve only

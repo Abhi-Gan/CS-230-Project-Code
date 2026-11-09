@@ -448,10 +448,29 @@ def data_tests(tmp: Path):
        and stale_ok.info["cache_reports"]["mind_cache_check.txt"] == "STALE" and not wl2,
        [str(w.message) for w in wl2])
 
-    ok("L12 giving both or neither of split_file and dev_test_states is refused",
+    ok("L12 giving more or fewer than one split source is refused",
        raises(lambda: D.load_dataset(**P), "exactly one")
        and raises(lambda: D.load_dataset(**P, split_file=tmp / "split.parquet",
+                                         dev_test_states=["36"]), "exactly one")
+       and raises(lambda: D.load_dataset(**P, test_states_file=tmp / "lock.json",
                                          dev_test_states=["36"]), "exactly one"))
+
+    (tmp / "lock.json").write_text(json.dumps({"locked": True, "test_states": ["36", "13"],
+                                               "seed": 11, "tracts_sha256": "0" * 64}))
+    with warnings.catch_warnings(record=True) as wl:
+        warnings.simplefilter("always")
+        dl = D.load_dataset(**P, test_states_file=tmp / "lock.json")
+    tl = dl.tracts
+    (tmp / "notlock.json").write_text(json.dumps({"test_states": ["36"]}))
+    ok("L15 a locked test-state file: those states are 'test', folds by U3's rule, labeled "
+       "LOCKED_STATES; a lock from another tract-file build warns; a non-lock file is refused",
+       set(tl.loc[tl["role"] == "test", "state_fips"]) == {"36", "13"}
+       and (tl.loc[tl["role"] == "train", "cv_fold"] >= 0).all()
+       and tl["cv_fold"].equals(ds.tracts["cv_fold"])
+       and dl.info["split"]["source"] == "LOCKED_STATES" and dl.info["split"]["lock_seed"] == 11
+       and any("different build" in str(w.message) for w in wl)
+       and raises(lambda: D.load_dataset(**P, test_states_file=tmp / "notlock.json"),
+                  "isn't a lock file"), [str(w.message) for w in wl])
     ok("L13 provenance: settings ID from BUILD_INFO, input hashes, split description",
        ds.info["settings_id"] == "abc123 (acs_slice.py def)"
        and set(ds.info["sha256"]) == {"tracts", "variables", "cache"}
@@ -501,6 +520,15 @@ def runner_tests(tmp: Path, rp: Repo):
     rc, log = run("--dev-test-states", "36,13", "--widths", "256", "--gammas", "1", "--cv", "random")
     ok("E3 --cv random runs over the same training pool",
        rc == 0 and len(list(runs.glob("*-ridge-dev-random-*"))) == 1, log)
+
+    lock = rp.root / "lock.json"
+    lock.write_text(json.dumps({"locked": True, "test_states": ["36", "13"], "seed": 3}))
+    rc, log = run("--test-states-file", lock, "--widths", "256")
+    locked_runs = list(runs.glob("*-ridge-locked-state-*"))
+    ok("E5 a run on locked test states is labeled 'locked', and its report says so",
+       rc == 0 and len(locked_runs) == 1
+       and "Locked test states ['13', '36']" in (locked_runs[0] / "artifacts" / "report.txt").read_text(),
+       log)
 
     rc, log = run("--dev-test-states", "36,13", "--widths", "100")
     ok("E4 a width that isn't a MIND width stops the run", rc != 0 and "nested widths" in log, log)

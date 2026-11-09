@@ -13,10 +13,12 @@ The data folder is organized into the following subfolders:
   - `artifacts` - outputs, error files, other logs
   - `checkpoints` - model training checkpoints
 - `processed` - processed data that can actually be used for training
-  - `ACS` - cleaned ACS data (see `src/data_retrieval/README.md` for how it's built)
+  - `ACS` - cleaned ACS data (see table below)
   - `selection/` - U1 headline-variable selection output (`select_variables.py`'s default `--out-dir`)
-  - `mind_embeddings/` - cached MIND output: one embedding per tract
-  - `splits/` - train/valid/test split assignment (reserved; not yet populated)
+  - `mind_embeddings/` - cached MIND output: one embedding per tract (`build_mind_cache.py`)
+  - `mind_embeddings_dryrun/` - test output of `build_mind_cache.py --limit`/`--dry-run`; not for training
+  - `splits/` - train/valid/test split assignment: `test_states.json` from
+    `pick_test_states.py`; the full split files from `build_splits.py` (PR #26)
 - `scratch/` - local test output (e.g. `acs_slice.py` run on its own); not part of the
   pipeline and not uploaded to S3
 - `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root [`README.md`](../README.md))
@@ -32,7 +34,42 @@ aws s3 cp s3://cs-230-data/processed/ data/processed/ --recursive
 
 ## Data Generation
 
-All scripts live in `src/data_retrieval/` (see [`README.md`](../src/data_retrieval/README.md)).
+All scripts live in `src/data_retrieval/`. Run them in this order:
+
+| Order | Script | Reads | Writes |
+|---|---|---|---|
+| 1 | `acs_national.py` | Census API (needs `CENSUS_API_KEY`) | `processed/ACS/acs_tracts_all.parquet`, `acs_tracts_filtered.parquet`, `variables.csv`, `national_report.txt`, `BUILD_INFO.txt` |
+| 2 | `tract_points.py` | `processed/ACS/acs_tracts_all.parquet` | `processed/ACS/tract_points.csv` (GEOID, lat, lon, point_source, exclude — for the MIND cache) |
+| 3 | `build_mind_cache.py` | `processed/ACS/tract_points.csv`, `processed/ACS/acs_tracts_filtered.parquet` (coverage check), `mind_weights/` (downloaded if missing) | `processed/mind_embeddings/mind_cache.npz` (GEOID, embedding, coordinates, manifest), `mind_cache_manifest.json`, `mind_cache_check.txt`, `mind_cache_report.txt`; with `--spot-check`, only `mind_cache_spotcheck.txt` |
+| 4 *(optional)* | `check_cb_tracts.py` | `processed/ACS/acs_tracts_all.parquet`, `raw/ref/cb_2024_us_tract_500k.zip` (download manually first) | nothing — prints a validation report only |
+| 5 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `processed/ACS/variables.csv` | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
+| — *(once, before any results)* | `pick_test_states.py --lock --seed <seed>` | `processed/ACS/acs_tracts_filtered.parquet` | `processed/splits/test_states.json` (the locked test states; never overwritten) |
+| — *(validation, also run by step 3)* | `check_mind_cache.py` | `processed/mind_embeddings/mind_cache.npz`, `processed/ACS/tract_points.csv`, `acs_tracts_filtered.parquet` | `processed/mind_embeddings/mind_cache_check.txt` |
+| — *(lookup helper, not part of the build)* | `tract_geo.py` | `processed/ACS/acs_tracts_all.parquet`, `variables.csv`, `raw/ref/cb_2024_us_tract_500k.zip` | nothing — prints answers to `--summary` / `--point` / `--geoid` queries |
+
+After any rebuild by `acs_national.py` (families, exclusion settings or code changed),
+rerun steps 2 and 5: `tract_points.csv` and the selection outputs are built from the
+national files and are not updated automatically. Step 3 (the MIND cache) is needed again
+only if tract points moved; `check_mind_cache.py` reports any that did. `acs_national.py --check` shows what
+a rebuild would do; see [`src/data_retrieval/README.md`](../src/data_retrieval/README.md#rebuilding).
+A subset run (`--states` or `--tables`) never changes the national files, so the files
+here only ever come from a complete build (all 49 states, every table in `TABLES`).
+
+`acs_slice.py` is the single-state engine `acs_national.py` calls internally for each
+of the 48 states + DC; you generally don't run it directly except to test one state
+(`python acs_slice.py --state 06`).
+Run that way, it writes to `data/scratch/acs_slice/` and refuses `processed/ACS/`, so a
+one-state test never replaces the national `variables.csv`.
+
+`mind_embeddings/` is built by `build_mind_cache.py` and validated by
+`check_mind_cache.py`; see [`src/data_retrieval/README.md`](../src/data_retrieval/README.md#mind-embedding-cache-c3).
+The cache uploaded on 11/08/2026 was built by the script's first version, which stored
+only GEOIDs and embeddings; run `check_mind_cache.py` and
+`build_mind_cache.py --spot-check 2000` on it once before training (or rebuild it).
+Upload the check and spot-check reports with the cache (they're in the same folder, so
+the upload command below includes them): each records the SHA-256 of the cache it
+checked, and the training loader trusts a report only for that exact file.
+`mind_embeddings_dryrun/` holds `--limit`/`--dry-run` test output; don't train on it.
 
 ## Upload to Cloud (S3)
 To upload a folder from terminal to S3, run the following commands:
