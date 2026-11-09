@@ -30,8 +30,8 @@ never be committed.)
    Each report records the SHA-256 of the cache it checked. The loader refuses a cache
    whose current report says FAIL, warns about one without a current check report, and
    ignores (with a warning) a report written for a different cache file.
-3. A split: the C4 split file, or, until the test states are locked and
-   `build_splits.py` (PR #26) is merged, a dev split (`--dev-test-states`).
+3. A split: the C4 split file (`build_splits.py`, merged in PR #26), or, until the
+   real test states are locked (#16), a dev split (`--dev-test-states`).
 
 ## Running the ridge baseline
 
@@ -95,12 +95,14 @@ leakage the partitioning design avoids. U4's buffer correlogram also uses random
 
 `data/runs/` isn't in Git. To share a run: `aws s3 cp data/runs/<run id>/ s3://cs-230-data/runs/<run id>/ --recursive`.
 
-## Split-file format (assumed until PR #26 is merged)
+## Split-file format
 
-A parquet or CSV with `GEOID`, `role` (`train`, `heldout`, `buffer` or `test`) and
-`cv_fold` (0..K-1 for train tracts, -1 otherwise). If `build_splits.py` writes something
-else, adapt `read_split_file()` in `data.py`; nothing else depends on the format. The
-loader refuses:
+`build_splits.py` (PR #26) writes a parquet with `GEOID`, `split` (`train`,
+`held_out_puma`, `buffer` or `test_state`) and `cv_fold` (0-indexed for train rows, -1
+otherwise). `read_split_file()` in `data.py` remaps the `split` column to this module's
+internal `role`/`ROLES` vocabulary (`train`, `heldout`, `buffer`, `test`); `cv_fold`
+passes through as is. If `build_splits.py`'s columns change again, adapt only that
+function, nothing else depends on the on-disk format. The loader refuses:
 - a filtered tract without a role;
 - a train tract in a test state;
 - a train tract without a fold, or a non-train tract with one.
