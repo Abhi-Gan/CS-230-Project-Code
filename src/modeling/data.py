@@ -40,10 +40,17 @@ differ, change only read_split_file(). A parquet or CSV with:
     cv_fold   integer fold for train tracts; -1 (or empty) for every other role
 Tracts in the file that aren't filtered tracts are ignored.
 
-Dev split (until the test states are locked and build_splits.py is merged): placeholder
-test states, given explicitly, and state-grouped CV folds by U3's greedy rule. It has no
-held-out PUMAs or buffers (U4), so its numbers are for development, not the milestone's
-final table; results from it are labeled DEV.
+Three split sources, exactly one per load:
+    split_file          the C4 split file (build_splits.py, PR #26): the final experiments.
+    test_states_file    data/processed/splits/test_states.json from pick_test_states.py:
+                        the locked test states, with state-grouped CV folds built here by
+                        U3's greedy rule. No held-out PUMAs or buffers (U4) yet, so the
+                        training pool is ~10% larger than in the final split; its CV
+                        numbers are valid for the milestone (validation states are never
+                        seen in training) and labeled LOCKED_STATES.
+    dev_test_states     placeholder test states, for development only (labeled DEV): the
+                        real test states may be among its training or validation states,
+                        so choose nothing from its results.
 
 U2 target weights: "table" (default; each table's targets share one unit of weight, so a
 median or population density counts as a table of its own) or "uniform". Weights are
@@ -199,6 +206,16 @@ def make_dev_split(tracts: pd.DataFrame, test_states, n_folds: int = 5, seed: in
                          "cv_fold": folds.astype(int)})
 
 
+def read_test_states_file(path: Path):
+    """The locked test states from pick_test_states.py, and the lock record."""
+    rec = json.loads(Path(path).read_text())
+    states = sorted(str(s).zfill(2) for s in rec.get("test_states", []))
+    if not rec.get("locked") or not states:
+        raise LoadError(f"{Path(path).name} isn't a lock file from pick_test_states.py "
+                        "(no 'locked' flag or no test states)")
+    return states, rec
+
+
 def validate_split(tr: pd.DataFrame, source: str) -> None:
     """Roles and folds that would leak or break CV, checked after the join."""
     if tr["role"].isna().any():
@@ -278,11 +295,14 @@ def check_cache_reports(cache: Path) -> dict:
 # ---------------------------------------------------------------------------------------
 def load_dataset(tracts_path: Path = DEFAULT_TRACTS, variables_path: Path = DEFAULT_VARIABLES,
                  cache_path: Path = DEFAULT_CACHE, split_file: Path | None = None,
-                 dev_test_states=None, dev_folds: int = 5, dev_seed: int = 0,
+                 dev_test_states=None, test_states_file: Path | None = None,
+                 dev_folds: int = 5, dev_seed: int = 0,
                  exclude_families=(), weights: str = "table",
                  allow_incomplete_build: bool = False, hash_inputs: bool = True) -> Dataset:
-    if (split_file is None) == (dev_test_states is None):
-        raise LoadError("give exactly one of split_file (C4) or dev_test_states (dev split)")
+    given = [x is not None for x in (split_file, test_states_file, dev_test_states)]
+    if sum(given) != 1:
+        raise LoadError("give exactly one of split_file (C4), test_states_file (locked test "
+                        "states) or dev_test_states (dev split)")
     tracts_path, variables_path, cache_path = map(Path, (tracts_path, variables_path, cache_path))
     info = {"tracts": str(tracts_path), "variables": str(variables_path),
             "cache": str(cache_path), "weights": weights,
@@ -309,6 +329,19 @@ def load_dataset(tracts_path: Path = DEFAULT_TRACTS, variables_path: Path = DEFA
         split = read_split_file(Path(split_file))
         info["split"] = {"source": "file", "path": str(split_file),
                          "sha256": sha256_file(Path(split_file)) if hash_inputs else None}
+    elif test_states_file is not None:
+        states, rec = read_test_states_file(test_states_file)
+        split = make_dev_split(tr, states, dev_folds, dev_seed)
+        info["split"] = {"source": "LOCKED_STATES", "path": str(test_states_file),
+                         "sha256": sha256_file(Path(test_states_file)),
+                         "test_states": states, "lock_seed": rec.get("seed"),
+                         "n_folds": dev_folds, "fold_seed": dev_seed,
+                         "note": "locked test states; state-grouped CV folds by U3's rule; "
+                                 "no held-out PUMAs or buffers yet (U4)"}
+        if rec.get("tracts_sha256") and hash_inputs and \
+                rec["tracts_sha256"] != sha256_file(tracts_path):
+            warnings.warn("the test states were locked on a different build of the tract file "
+                          "(e.g. before a rebuild for families); the states still apply")
     else:
         split = make_dev_split(tr, dev_test_states, dev_folds, dev_seed)
         info["split"] = {"source": "DEV", "test_states": sorted(s.zfill(2) for s in dev_test_states),
