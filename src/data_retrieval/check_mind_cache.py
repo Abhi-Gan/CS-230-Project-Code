@@ -50,7 +50,7 @@ Checks. FAIL means do not train on this cache; WARN means look before using it.
      tract_points.csv has changed since (by hash; check 3 compares coordinates).
 
 Prints a report, writes it next to the cache as mind_cache_check.txt (unless
---no-report-file), and exits 1 if any check FAILs. The report records the SHA-256 of the
+--no-report-file, or there is no cache file to check), and exits 1 if any check FAILs. The report records the SHA-256 of the
 cache file it checked; src/modeling/data.py applies a report only to the file it
 describes, so a report left next to a replaced cache (e.g. one downloaded from S3) is
 ignored with a warning rather than trusted. Needs about 0.85 GB of memory and
@@ -347,7 +347,9 @@ def main():
     results = run_checks(args.cache, args.points_csv, args.filtered, args.seed)
     text = format_report(args.cache, results)
     print(text)
-    if not args.no_report_file and args.cache.parent.exists():
+    # Write the report only when there was a file to check: a "cache not found" report
+    # carries no file hash, so it would otherwise keep applying to a cache added later.
+    if not args.no_report_file and args.cache.exists():
         (args.cache.parent / "mind_cache_check.txt").write_text(text + "\n")
     sys.exit(1 if any(r[0] == "FAIL" for r in results) else 0)
 

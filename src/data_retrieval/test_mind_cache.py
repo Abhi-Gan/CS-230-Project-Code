@@ -202,6 +202,17 @@ def run_check_tests(tmp: Path):
     ok("C19 the command line exits 1 on a failing cache and writes the report file",
        r.returncode == 1 and (tmp / "shuffled/mind_cache_check.txt").exists(), r.stdout + r.stderr)
 
+    empty = tmp / "no_cache"; empty.mkdir()
+    pts.to_csv(empty / "tract_points.csv", index=False)
+    r = subprocess.run([sys.executable, str(HERE / "check_mind_cache.py"),
+                        "--cache", str(empty / "mind_cache.npz"),
+                        "--points-csv", str(empty / "tract_points.csv")],
+                       capture_output=True, text=True)
+    ok("C21 with no cache file, the check fails but writes no report (it would carry no "
+       "file hash and stick to a cache added later)",
+       r.returncode == 1 and "cache not found" in r.stdout
+       and not (empty / "mind_cache_check.txt").exists(), r.stdout + r.stderr)
+
 
 
 # ---------------------------------------------------------------------------------------
@@ -425,6 +436,15 @@ def run_build_tests(tmp: Path):
     rc, log = env.run("--points-csv", tmp / "dup_points.csv", "--out-dir", tmp / "dup_out")
     ok("B12 repeated GEOIDs in the points file stop the build before embedding",
        rc != 0 and "GEOIDs repeat" in log and not (tmp / "dup_out" / "mind_cache.npz").exists(), log)
+
+    noise = "lambda y: (y + {} * np.random.default_rng(1).standard_normal(y.shape)).astype(np.float32)"
+    rc1, log1 = env.run("--spot-check", "300", OUT=noise.format(1e-5))
+    ok("B16 float32 differences between machines (~1e-5 of the values' size) pass the spot "
+       "check (the old one-float16-step tolerance failed this: values near zero)",
+       rc1 == 0 and "Result: PASS" in log1, log1)
+    rc2, log2 = env.run("--spot-check", "300", OUT=noise.format(0.02))
+    ok("B17 differences of ~3% of a dimension's spread still fail the spot check",
+       rc2 == 1 and "Result: FAIL" in log2, log2)
 
     (env.real / "mind_cache_spotcheck.txt").write_text("Result: FAIL; rebuild it\n")
     rc, log = env.run()
