@@ -33,11 +33,14 @@ number downstream):
       tracts without a CV fold, or non-train tracts with one.
 A cache without a current mind_cache_check.txt loads with a warning.
 
-Split file (C4) format. ASSUMED until build_splits.py (PR #26) is merged; if its columns
-differ, change only read_split_file(). A parquet or CSV with:
+Split file (C4) format: build_splits.py's (PR #26, merged) actual output, a parquet or
+CSV with:
     GEOID     11-digit string
-    role      "train", "heldout" (held-out PUMA), "buffer" (dropped neighbor) or "test"
-    cv_fold   integer fold for train tracts; -1 (or empty) for every other role
+    split     "train", "held_out_puma", "buffer" or "test_state"
+    cv_fold   0-indexed fold for train rows; -1 for every other row
+read_split_file() remaps the split column to this module's internal role/ROLES
+vocabulary ("test", "heldout", "buffer", "train"); cv_fold passes through as is. If
+build_splits.py's columns change again, change only read_split_file().
 Tracts in the file that aren't filtered tracts are ignored.
 
 Three split sources, exactly one per load:
@@ -154,22 +157,29 @@ def read_targets(variables: Path, exclude_families=(), weights: str = "table") -
 # ---------------------------------------------------------------------------------------
 # splits
 # ---------------------------------------------------------------------------------------
+SPLIT_TO_ROLE = {"train": "train", "test_state": "test",
+                 "held_out_puma": "heldout", "buffer": "buffer"}
+
+
 def read_split_file(path: Path) -> pd.DataFrame:
-    """Read a C4 split file into GEOID, role, cv_fold. The ASSUMED format is documented
-    in the module docstring; adapt only this function if build_splits.py differs."""
+    """Read a C4 split file into GEOID, role, cv_fold. build_splits.py (PR #26) writes a
+    'split' column (values train/test_state/held_out_puma/buffer, remapped here to this
+    module's role/ROLES vocabulary) and an already-0-indexed cv_fold (-1 for non-train)."""
     df = (pd.read_parquet(path) if path.suffix == ".parquet"
           else pd.read_csv(path, dtype={"GEOID": str}))
-    missing = {"GEOID", "role", "cv_fold"} - set(df.columns)
+    missing = {"GEOID", "split", "cv_fold"} - set(df.columns)
     if missing:
         raise LoadError(f"split file {path.name} lacks columns {sorted(missing)}; see the "
                         "split-file format in data.py (adapt read_split_file to "
                         "build_splits.py's output)")
-    df = df[["GEOID", "role", "cv_fold"]].copy()
+    df = df[["GEOID", "split", "cv_fold"]].copy()
     df["GEOID"] = df["GEOID"].astype(str)
-    df["cv_fold"] = pd.to_numeric(df["cv_fold"], errors="coerce").fillna(-1).astype(int)
-    bad = sorted(set(df["role"]) - set(ROLES))
+    bad = sorted(set(df["split"]) - set(SPLIT_TO_ROLE))
     if bad:
-        raise LoadError(f"split file roles {bad} aren't among {ROLES}")
+        raise LoadError(f"split file 'split' values {bad} aren't among {sorted(SPLIT_TO_ROLE)}")
+    df["role"] = df["split"].map(SPLIT_TO_ROLE)
+    df["cv_fold"] = pd.to_numeric(df["cv_fold"], errors="coerce").fillna(-1).astype(int)
+    df = df[["GEOID", "role", "cv_fold"]]
     if df["GEOID"].duplicated().any():
         raise LoadError(f"{int(df['GEOID'].duplicated().sum())} GEOIDs repeat in {path.name}")
     return df
