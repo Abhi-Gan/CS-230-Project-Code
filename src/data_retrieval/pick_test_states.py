@@ -9,7 +9,7 @@ Usage:
     python pick_test_states.py
 
     # 2. After the team agrees on a seed (in the team chat, before anyone runs this):
-    python pick_test_states.py --lock --seed 20261108
+    python pick_test_states.py --lock --seed <seed>
 
 The rule:
   1. Slots: 5 test states, divided among the four Census regions in proportion to their
@@ -37,7 +37,9 @@ that file already exists: replacing a lock is a team decision, recorded in the n
 and done by deleting the file deliberately.
 
 Reads data/processed/ACS/acs_tracts_filtered.parquet (state_fips, region, division) and
-refuses an unfinished or subset build (no BUILD_INFO.txt, or one that says SUBSET).
+refuses an unfinished or subset build (no BUILD_INFO.txt, or one that says SUBSET). DC is
+in the data but below the 500-tract floor, so it is never a test state; it stays in the
+training pool and CV folds (South), which settles the open DC question (U3, issue #30).
 """
 from __future__ import annotations
 

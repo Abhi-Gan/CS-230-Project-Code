@@ -2,9 +2,10 @@
 """
 test_modeling.py -- offline tests for data.py, ridge_cp.py and run_ridge_baseline.py.
 
-The central test compares every cross-validated R^2 from ridge_cp.cross_validate
+The central tests compare every per-fold R^2, SSE and SST from ridge_cp.cross_validate
 (computed from per-fold sums) against a direct solve on the actual rows, for every fold,
-configuration, alpha and target, on synthetic data with the awkward cases built in:
+configuration, alpha and target; pooled alpha selection and the jackknife are checked
+against hand computation. The synthetic data has the awkward cases built in:
 float16 inputs with large means and small spreads, a constant input dimension,
 several missingness patterns, a target nearly absent from one fold, and a target
 constant in one validation fold. The loader tests build a small repo layout with
