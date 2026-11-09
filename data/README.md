@@ -16,7 +16,7 @@ The data folder is organized into the following subfolders:
   - `ACS` - cleaned ACS data (see `src/data_retrieval/README.md` for how it's built)
   - `selection/` - U1 headline-variable selection output (`select_variables.py`'s default `--out-dir`)
   - `mind_embeddings/` - cached MIND output: one embedding per tract
-  - `splits/` - train/valid/test split assignment (reserved; not yet populated)
+  - `splits/` - train/valid/test split assignment (`build_splits.py`'s output)
 - `scratch/` - local test output (e.g. `acs_slice.py` run on its own); not part of the
   pipeline and not uploaded to S3
 - `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root [`README.md`](../README.md))
