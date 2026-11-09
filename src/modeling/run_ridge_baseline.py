@@ -33,22 +33,26 @@ tracts are never read into a fit or a score. The two kinds of folds:
             (seeded): neighbors of validation tracts are in training, so this measures
             interpolation; compare it with "state" to show the leakage gap
 
-Per target and configuration, alpha is chosen two ways (see ridge_cp.select): on all
-folds (optimistic, since the same folds choose and score), and per fold on the other
-folds (closer to honest). Report the second; the first shows how much selection
-inflates it. Means over targets use the U2 weights (--weights, default "table").
+Scores are pooled R^2: per target, 1 - sum(SSE) / sum(SST) over its folds, with SST
+around each fold's own mean (see ridge_cp). Per target and configuration, alpha is
+chosen two ways (see ridge_cp.select): on all folds (optimistic, since the same folds
+choose and score), and per fold on the other folds (closer to honest). Report the
+second; the first shows how much selection inflates it. Means over targets use the U2
+weights (--weights, default "table"); the +- is a jackknife over folds.
 
 Output, in data/runs/<run id>/artifacts/ (run id = UTC time, "ridge", "dev" or "locked"
 for those split sources, the CV type and a random suffix, e.g.
 20261109-031500-ridge-locked-state-1a2b3c;
 like src/poc/'s run folders):
     report.txt       the summary, human-readable
-    summary.csv      one row per configuration: weighted mean R^2 both ways, SE over
-                     folds (held-out-fold selection), targets scored
-    per_target.csv   one row per target: R^2 per configuration (held-out-fold
+    summary.csv      one row per configuration: weighted mean pooled R^2 both ways, its
+                     jackknife SE (held-out-fold selection), targets scored, and, for
+                     comparison only, the mean of per-fold R^2 (the unstable old way)
+    per_target.csv   one row per target: pooled R^2 per configuration (held-out-fold
                      selection), best configuration and its alpha (all-fold selection)
-    scores.npz       R2[fold, configuration, alpha, target], n_val, alphas, configs,
-                     target ids and weights: everything needed to recompute the tables
+    scores.npz       SSE[fold, configuration, alpha, target], SST[fold, target], the
+                     per-fold R2, n_val, alphas, configs, target ids, weights and folds:
+                     everything needed to recompute the tables
     run_info.json    provenance: command, inputs and their hashes, BUILD_INFO settings
                      ID, cache manifest, split source, git commit, package versions
 """
@@ -198,17 +202,18 @@ def main():
               "Dry run: nothing written.")
         return
 
-    R2, n_val = R.cross_validate(ds.X, ds.Y, rows, folds, configs)
-    sel = R.select(R2)
+    cv = R.cross_validate(ds.X, ds.Y, rows, folds, configs)
+    sel = R.select(cv["sse"], cv["sst"])
+    old_way = R.mean_of_folds(cv["r2"], sel["heldout_alpha_index"])
     w = ds.targets["weight"].to_numpy()
 
     summary = []
     for c, (wd, g) in enumerate(configs):
-        per_fold = [R.weighted_mean(sel["r2_heldout_per_fold"][f, c], w) for f in range(K)]
         summary.append({"width": wd, "gamma": g,
                         "r2_heldout_fold_selection": R.weighted_mean(sel["r2_heldout_fold"][c], w),
-                        "se_over_folds": float(np.std(per_fold, ddof=1) / np.sqrt(K)),
+                        "se_jackknife": R.jackknife_se(sel["heldout_sse"][:, c], sel["heldout_sst"][:, c], w),
                         "r2_all_fold_selection": R.weighted_mean(sel["r2_all_folds"][c], w),
+                        "r2_mean_of_per_fold_r2": R.weighted_mean(old_way[c], w),
                         "n_targets_scored": int(np.isfinite(sel["r2_heldout_fold"][c]).sum())})
     best_c = int(np.nanargmax([s["r2_heldout_fold_selection"] for s in summary]))
 
@@ -217,7 +222,8 @@ def main():
               + uuid.uuid4().hex[:6])
     out = args.out_root / run_id / "artifacts"
     out.mkdir(parents=True)
-    np.savez(out / "scores.npz", R2=R2, n_val=n_val, alphas=R.ALPHAS,
+    np.savez(out / "scores.npz", SSE=cv["sse"], SST=cv["sst"], R2=cv["r2"],
+             n_val=cv["n_val"], alphas=R.ALPHAS,
              configs=np.array(configs), target_ids=ds.targets["variable_id"].to_numpy(dtype=str),
              weights=w, folds=folds)
     with open(out / "summary.csv", "w", newline="") as fh:
@@ -256,11 +262,12 @@ def main():
              if locked else f"Split file: {args.split_file}",
              f"CV: {args.cv}, {K} folds over {len(rows):,} training-pool tracts; "
              f"{len(ds.targets)} targets, {args.weights} weights",
-             "", "Weighted mean R^2 (alpha per target; held-out-fold selection, +- SE over "
-                 "folds; all-fold selection in brackets):"]
+             "", "Weighted mean pooled R^2 (each target pooled over folds; alpha per target "
+                 "by held-out-fold selection, +- jackknife SE over folds; all-fold selection in "
+                 "brackets):"]
     for c, s in enumerate(summary):
         lines.append(f"  width {s['width']:>4}, gamma {s['gamma']:>6g}: "
-                     f"{s['r2_heldout_fold_selection']:.4f} +- {s['se_over_folds']:.4f} "
+                     f"{s['r2_heldout_fold_selection']:.4f} +- {s['se_jackknife']:.4f} "
                      f"[{s['r2_all_fold_selection']:.4f}]  ({s['n_targets_scored']} targets)"
                      + ("  <- best" if c == best_c else ""))
     fam = ds.targets["family"].to_numpy()

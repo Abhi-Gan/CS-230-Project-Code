@@ -73,17 +73,25 @@ Each target is fit and scored only where it is observed. Targets missing in exac
 same tracts share one fit; missing values are never imputed, since imputing would bias
 the baseline toward the mean and flatter our model.
 
+**How it's scored.** Each target gets one pooled R^2: 1 - (sum of squared errors over its
+folds) / (sum of variances), with each fold's variance taken around that fold's own mean,
+so a constant offset between states counts as error. Averaging per-fold R^2 instead
+blows up when a target barely varies in some fold. Subway commuting in a fold without
+subway states scored -4.4 that way in a dev run, from tiny errors. Pooling counts each
+fold in proportion to its variance. Means over targets use the U2 weights
+(`--weights table`, the default: each table's targets share one unit). The +- is a
+jackknife over folds (each fold left out in turn); with 5 folds it's a rough guide.
+
 **Which number to report.** alpha is chosen per target two ways:
 
-- held-out fold: for each fold, the alpha that does best on the *other* folds, scored on
-  that fold. **Report this one.**
-- all folds: the alpha that does best averaged over all folds, scored on those same
+- held-out fold: for each fold, the alpha with the best pooled R^2 on the *other* folds,
+  then the pooled R^2 of every fold's errors at its own alpha. **Report this one.**
+- all folds: the alpha with the best pooled R^2 over all folds, scored on those same
   folds. It is optimistic; the gap to the held-out-fold number shows how much the
   selection inflates scores.
 
-Means over targets use the U2 weights (`--weights table`, the default: each table's
-targets share one unit). R^2 on a validation fold is measured around that fold's own
-mean, so a constant offset between states counts as error.
+`summary.csv` also lists the mean of per-fold R^2 (the unstable old way) for comparison
+only.
 
 **State-grouped vs random folds.** `--cv state` (the default) uses the split's
 state-grouped folds (U3): every validation tract is in a state the fit never saw, the
@@ -102,14 +110,12 @@ leakage the partitioning design avoids. U4's buffer correlogram also uses random
 
 `data/runs/` isn't in Git. To share a run: `aws s3 cp data/runs/<run id>/ s3://cs-230-data/runs/<run id>/ --recursive`.
 
-## Split-file format
+## Split-file format (assumed until PR #26 is merged)
 
-`build_splits.py` (PR #26) writes a parquet with `GEOID`, `split` (`train`,
-`held_out_puma`, `buffer` or `test_state`) and `cv_fold` (0-indexed for train rows, -1
-otherwise). `read_split_file()` in `data.py` remaps the `split` column to this module's
-internal `role`/`ROLES` vocabulary (`train`, `heldout`, `buffer`, `test`); `cv_fold`
-passes through as is. If `build_splits.py`'s columns change again, adapt only that
-function, nothing else depends on the on-disk format. The loader refuses:
+A parquet or CSV with `GEOID`, `role` (`train`, `heldout`, `buffer` or `test`) and
+`cv_fold` (0..K-1 for train tracts, -1 otherwise). If `build_splits.py` writes something
+else, adapt `read_split_file()` in `data.py`; nothing else depends on the format. The
+loader refuses:
 - a filtered tract without a role;
 - a train tract in a test state;
 - a train tract without a fold, or a non-train tract with one.

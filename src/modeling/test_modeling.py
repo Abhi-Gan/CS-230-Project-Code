@@ -65,6 +65,8 @@ def direct_r2(X, Y, rows, folds, configs, alphas, edges):
     observed, predict the validation rows where it is observed, R^2 around their mean."""
     K = int(folds.max()) + 1
     out = np.full((K, len(configs), len(alphas), Y.shape[1]), np.nan)
+    sse_out = np.full_like(out, np.nan)
+    sst_out = np.full((K, Y.shape[1]), np.nan)
     for f in range(K):
         tr, va = rows[folds != f], rows[folds == f]
         Xt = X[tr].astype(np.float64)
@@ -83,14 +85,17 @@ def direct_r2(X, Y, rows, folds, configs, alphas, edges):
                 Zc, yc = Zt - zb, yt - yb
                 yv = Y[va, v][ov]
                 sst = ((yv - yv.mean()) ** 2).sum()
-                if sst <= 1e-12 * (yv ** 2).sum():
-                    continue
+                constant = sst <= 1e-12 * (yv ** 2).sum()
+                sst_out[f, v] = 0.0 if constant else sst
                 ZtZ, Zty = Zc.T @ Zc, Zc.T @ yc
                 for k, a in enumerate(alphas):
                     wv = np.linalg.solve(ZtZ + a * np.eye(w), Zty)
                     pred = yb + (Zva[ov] - zb) @ wv
-                    out[f, c, k, v] = 1 - ((pred - yv) ** 2).sum() / sst
-    return out
+                    sse = ((pred - yv) ** 2).sum()
+                    sse_out[f, c, k, v] = sse
+                    if not constant:
+                        out[f, c, k, v] = 1 - sse / sst
+    return out, sse_out, sst_out
 
 
 def synthetic(n=900, d=256, V=10, seed=0):
@@ -128,8 +133,9 @@ def synthetic(n=900, d=256, V=10, seed=0):
 def ridge_tests():
     X, Y, pool, folds = synthetic()
     configs = [(64, 1.0), (128, 1.0), (256, 1.0), (256, 10.0), (256, 1000.0)]
-    R2, n_val = R.cross_validate(X, Y, pool, folds, configs, log=lambda *_: None)
-    ref = direct_r2(X, Y, pool, folds, configs, R.ALPHAS, EDGES_256)
+    cv = R.cross_validate(X, Y, pool, folds, configs, log=lambda *_: None)
+    R2, n_val = cv["r2"], cv["n_val"]
+    ref, ref_sse, ref_sst = direct_r2(X, Y, pool, folds, configs, R.ALPHAS, EDGES_256)
     same_nan = np.array_equal(np.isnan(R2), np.isnan(ref))
     both = np.isfinite(R2) & np.isfinite(ref)
     diff = float(np.abs(R2[both] - ref[both]).max()) if both.any() else float("nan")
@@ -138,6 +144,14 @@ def ridge_tests():
        same_nan and diff < 1e-8,
        f"same NaN pattern: {same_nan}; max diff {diff}; worst at "
        f"{np.unravel_index(np.nanargmax(np.where(both, np.abs(R2 - ref), np.nan)), R2.shape)}")
+    both_s = np.isfinite(cv["sse"]) & np.isfinite(ref_sse)
+    rel = float((np.abs(cv["sse"][both_s] - ref_sse[both_s]) / np.maximum(ref_sse[both_s], 1e-12)).max())
+    sst_ok = np.array_equal(np.isnan(cv["sst"]), np.isnan(ref_sst)) and \
+        np.allclose(cv["sst"][np.isfinite(ref_sst)], ref_sst[np.isfinite(ref_sst)], rtol=1e-9, atol=1e-9)
+    ok(f"R1b per-fold SSE and SST equal the direct solve (SSE relative difference {rel:.1e}); "
+       "a constant validation fold has SST 0 but keeps its SSE",
+       np.array_equal(np.isnan(cv["sse"]), np.isnan(ref_sse)) and rel < 1e-7 and sst_ok
+       and cv["sst"][2, 9] == 0.0 and np.isfinite(cv["sse"][2, :, :, 9]).all())
     ok("R2 edge cases come out NaN where they must: one validation row (target 8, fold 0); "
        "constant validation target (target 9, fold 2)",
        np.isnan(R2[0, :, :, 8]).all() and np.isnan(R2[2, :, :, 9]).all()
@@ -162,28 +176,38 @@ def ridge_tests():
         bad = True
     ok("R7 a width that isn't one of MIND's nested widths is rejected", bad)
 
-    # selection, on a hand-made score array: 3 folds, 1 config, 3 alphas, 2 targets
-    S = np.array([[[[0.1, 0.5], [0.3, 0.4], [0.2, np.nan]]],
-                  [[[0.4, 0.5], [0.2, 0.6], [0.1, np.nan]]],
-                  [[[0.0, 0.2], [0.5, 0.3], [0.9, np.nan]]]])  # (K=3, C=1, A=3, V=2)
-    sel = R.select(S)
-    # target 0: fold means per alpha = [0.1667, 0.3333, 0.4] -> alpha 2, score 0.4
-    # held-out fold: f0 -> others [0.2, 0.35, 0.5] -> a2 -> 0.2; f1 -> others [0.05, 0.4,
-    # 0.55] -> a2 -> 0.1; f2 -> others [0.25, 0.25, 0.15] -> a0 (first max) -> 0.0
-    exp0 = np.mean([0.2, 0.1, 0.0])
-    ok("R8 alpha selection: all-fold (optimistic) and held-out-fold scores",
-       np.isclose(sel["r2_all_folds"][0, 0], 0.4) and sel["best_alpha_index"][0, 0] == 2
-       and np.isclose(sel["r2_heldout_fold"][0, 0], exp0)
-       and np.isclose(sel["r2_all_folds"][0, 1], np.mean([0.4, 0.6, 0.3])), sel)
-    # fold_sd: a float32 constant whose variance-from-sums leaves positive rounding noise
-    n = 82000
-    c = np.float64(np.float32(123.456))
-    s1 = np.array([n * c]); G1 = np.array([[n * c * c * (1 + 4e-16)]])  # residue > 0
-    var_resid = G1[0, 0] / n - (s1[0] / n) ** 2
-    sd = R.fold_sd(n, s1, G1, np.array([c]), np.array([c]))
-    ok("R8b a constant feature gets SD 1 even when its computed variance has positive "
-       f"rounding residue ({var_resid:.1e})", var_resid > 0 and sd[0] == 1.0, sd)
-
+    # pooled selection on hand-made sums: 3 folds, 1 config, 2 alphas, 2 targets
+    SST = np.array([[10.0, 100.0], [10.0, 100.0], [10.0, 0.001]])          # (K, V)
+    SSE = np.zeros((3, 1, 2, 2))
+    SSE[:, 0, :, 0] = [[5, 4], [6, 7], [5, 2]]                             # target 0
+    SSE[:, 0, :, 1] = [[20, 25], [30, 40], [0.01, 0.5]]                    # target 1 (subway-like)
+    sel = R.select(SSE, SST)
+    # target 0: all folds a0 1-16/30, a1 1-13/30 -> a1. Held-out: f0 -> a1 (4), f1 -> a1 (7),
+    # f2 -> tie -> first (a0, 5): 1 - 16/30. Target 1: a0 everywhere: 1 - 50.01/200.001.
+    R2h = np.where(SST[:, None, None, :] > 0, 1 - SSE / SST[:, None, None, :], np.nan)
+    old = R.mean_of_folds(R2h, sel["heldout_alpha_index"])
+    ok("R8 pooled alpha selection: all-fold and held-out-fold values match hand computation",
+       np.isclose(sel["r2_all_folds"][0, 0], 1 - 13 / 30) and sel["best_alpha_index"][0, 0] == 1
+       and np.isclose(sel["r2_heldout_fold"][0, 0], 1 - 16 / 30)
+       and list(sel["heldout_alpha_index"][:, 0, 0]) == [1, 1, 0]
+       and np.isclose(sel["r2_heldout_fold"][0, 1], 1 - 50.01 / 200.001), sel)
+    ok("R8c a near-zero-variance fold: the old mean of per-fold R^2 explodes (-2.5), pooled "
+       "R^2 doesn't (0.75)", np.isclose(old[0, 1], np.mean([0.8, 0.7, -9.0]))
+       and sel["r2_heldout_fold"][0, 1] > 0.74)
+    thetas = []
+    for g in range(3):
+        keep = [f for f in range(3) if f != g]
+        r = [1 - sum(sel["heldout_sse"][f, 0, v] for f in keep) / sum(SST[f, v] for f in keep)
+             for v in range(2)]
+        thetas.append(0.5 * r[0] + 0.5 * r[1])
+    se_hand = np.sqrt(2 / 3 * np.sum((np.array(thetas) - np.mean(thetas)) ** 2))
+    ok("R8d jackknife SE over folds matches hand computation",
+       np.isclose(R.jackknife_se(sel["heldout_sse"][:, 0], sel["heldout_sst"][:, 0],
+                                 np.array([0.5, 0.5])), se_hand))
+    S2 = np.array([[10.0], [0.0], [10.0]])
+    E2 = np.array([2.0, 3.0, 2.0]).reshape(3, 1, 1, 1)
+    ok("R8e a fold where the target is constant still adds its errors (1 - 7/20)",
+       np.isclose(R.select(E2, S2)["r2_heldout_fold"][0, 0], 1 - 7 / 20))
     ok("R9 weighted mean renormalizes over targets with a score",
        np.isclose(R.weighted_mean(np.array([0.5, np.nan, 0.1]), np.array([0.5, 0.3, 0.2])),
                   (0.25 + 0.02) / 0.7))
@@ -192,8 +216,8 @@ def ridge_tests():
     Xb, Yb, poolb, foldsb = synthetic(n=500, d=3072, V=3, seed=5)
     poolb = poolb[:400]; foldsb = (np.arange(400) % 2)
     alphas = R.ALPHAS[[0, 10, 20]]
-    R2b, _ = R.cross_validate(Xb, Yb, poolb, foldsb, [(3072, 10.0)], alphas, log=lambda *_: None)
-    refb = direct_r2(Xb, Yb, poolb, foldsb, [(3072, 10.0)], alphas, R.MIND_EDGES)
+    R2b = R.cross_validate(Xb, Yb, poolb, foldsb, [(3072, 10.0)], alphas, log=lambda *_: None)["r2"]
+    refb = direct_r2(Xb, Yb, poolb, foldsb, [(3072, 10.0)], alphas, R.MIND_EDGES)[0]
     bothb = np.isfinite(R2b) & np.isfinite(refb)
     diffb = float(np.abs(R2b[bothb] - refb[bothb]).max())
     ok(f"R10 full 3072-d input, gamma 10 over all 7 chunks, matches the direct solve "
@@ -506,13 +530,14 @@ def runner_tests(tmp: Path, rp: Repo):
         info = json.loads((a / "run_info.json").read_text())
         sc = np.load(a / "scores.npz", allow_pickle=False)
         summ = pd.read_csv(a / "summary.csv")
-        sel = R.select(sc["R2"])
+        sel = R.select(sc["SSE"], sc["SST"])
         recomputed = [R.weighted_mean(sel["r2_heldout_fold"][c], sc["weights"])
                       for c in range(len(sc["configs"]))]
         good = (("-ridge-dev-state-" in a.parent.name) and info["data"]["split"]["source"] == "DEV"
                 and "DEV SPLIT" in (a / "report.txt").read_text()
                 and [tuple(x) for x in sc["configs"]] == [(64, 1), (128, 1), (256, 1), (256, 10)]
                 and np.allclose(summ["r2_heldout_fold_selection"], recomputed)
+                and {"se_jackknife", "r2_mean_of_per_fold_r2"} <= set(summ.columns)
                 and info["data"]["settings_id"].startswith("abc123")
                 and len(pd.read_csv(a / "per_target.csv")) == 5)
     ok("E2 a dev run writes labeled artifacts whose tables recompute from scores.npz", good, log)
