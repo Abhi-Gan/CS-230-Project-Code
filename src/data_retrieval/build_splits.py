@@ -18,8 +18,9 @@ via held-out PUMAs instead of extrapolation to unseen states):
      folds), balanced by Census region and tract count.
 
 --buffer-k: U4 picks k from a residual correlogram of the chunked-penalty ridge
-baseline on MIND (issue #28): run src/modeling/buffer_correlogram.py and pass the k it
-reports. Without --buffer-k, k = 10, a PLACEHOLDER, and the report says so.
+baseline on MIND (issue #28, src/modeling/buffer_correlogram.py). The default, 9, is
+that analysis's result over all filtered tracts (docs/buffer-k-correlogram-results.txt);
+rerun it and pass the new k if the tracts, targets or MIND cache change.
 
 Usage:
     # quick check first
@@ -54,7 +55,7 @@ from scipy.spatial import cKDTree
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]  # src/data_retrieval -> src -> repo root
 
-PLACEHOLDER_BUFFER_K = 10  # used only without --buffer-k; see buffer_correlogram.py
+TUNED_BUFFER_K = 9  # U4's correlogram (docs/buffer-k-correlogram-results.txt)
 
 
 def build_kdtree(all_points: pd.DataFrame) -> tuple[cKDTree, np.ndarray]:
@@ -125,17 +126,17 @@ def main():
                         "(excluded tracts still count as neighbors, per C4)")
     p.add_argument("--puma-holdout-frac", type=float, default=0.10)
     p.add_argument("--buffer-k", type=int, default=None,
-                   help="buffer size from src/modeling/buffer_correlogram.py (U4); omitted: "
-                        f"{PLACEHOLDER_BUFFER_K}, a PLACEHOLDER")
+                   help=f"buffer size (U4); default {TUNED_BUFFER_K}, from "
+                        "src/modeling/buffer_correlogram.py")
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-dir", type=Path, default=None,
                    help="default: data/processed/splits (or .../splits_dryrun with --dry-run)")
     p.add_argument("--dry-run", action="store_true", help="write to a DO-NOT-USE dryrun output dir")
     args = p.parse_args()
-    buffer_k_placeholder = args.buffer_k is None
-    if buffer_k_placeholder:
-        args.buffer_k = PLACEHOLDER_BUFFER_K
+    buffer_k_tuned = args.buffer_k is None
+    if buffer_k_tuned:
+        args.buffer_k = TUNED_BUFFER_K
     if args.buffer_k < 1:
         p.error("--buffer-k must be at least 1")
 
@@ -181,7 +182,7 @@ def main():
     lines = [
         f"Split build{' (DRY RUN -- do not use)' if args.dry_run else ''}",
         f"seed={args.seed}  puma_holdout_frac={args.puma_holdout_frac}  "
-        f"buffer_k={args.buffer_k} ({'PLACEHOLDER' if buffer_k_placeholder else 'given'})  n_folds={args.n_folds}",
+        f"buffer_k={args.buffer_k} ({'tuned, U4 correlogram' if buffer_k_tuned else 'given'})  n_folds={args.n_folds}",
         "",
         "tracts per split:",
         counts.to_string(),
