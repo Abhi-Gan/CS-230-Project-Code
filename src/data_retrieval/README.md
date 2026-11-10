@@ -29,8 +29,8 @@ Run order:
    www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_tract_500k.zip
 5. `select_variables.py` — see Headline-variable selection, below.
 
-`pick_test_states.py` locks the five test states (C4); see Test states, below. It runs
-once, after a complete build, before anyone looks at a result.
+`build_splits.py` builds the held-out-PUMA + buffer test set and PUMA-grouped CV folds
+(C4, issue #34); see `src/modeling/README.md`.
 
 `acs_slice.py` is the one-state engine `acs_national.py` calls. Run on its own (for a
 quick test of one state), it writes to `data/scratch/acs_slice/` and refuses
@@ -114,30 +114,16 @@ Tests: `python test_mind_cache.py` checks both scripts end to end with a small s
 model that has MIND's interface (offline, about a minute; needs `onnx` for the stand-in,
 which isn't in `requirements.txt`, and skips the build tests without it).
 
-## Test states (C4)
+## Held-out PUMAs, buffer and CV folds (C4)
 
-    python pick_test_states.py                        # the rule and pool; never draws
-    python pick_test_states.py --lock --seed <seed>   # once, with the team's agreed seed
+    python build_splits.py --dry-run
+    python build_splits.py
 
-The rule:
-- **Slots:** 5 states, 1 or 2 per Census region in proportion to filtered tracts. On our
-  data this gives two to the South.
-- **Eligibility:** 500 to 3,500 filtered tracts, so each test state is big enough for a
-  stable per-state R^2, while the test share stays near 10% and CA, TX, FL and NY stay
-  in training.
-- **Divisions:** a region with two slots takes them from different divisions.
-- **DC** is below the floor, so it's never a test state; it stays in training and the CV
-  folds (South). That settles the open DC question (U3, #30).
-- **The draw:** SHA-256 of the seed and the pool picks one of the valid sets.
-
-The dry run shows everything except the draw, so nobody can try seeds until they like
-the result. Agree on a seed in the team chat first, then run `--lock` once. It writes
-`data/processed/splits/test_states.json` (states, seed, rule, pool, drawn index, tract-file
-hash) and refuses to overwrite an existing lock; replacing one is a team decision.
-`src/modeling/run_ridge_baseline.py --test-states-file` uses the lock directly, with
-state-grouped CV folds, until `build_splits.py` adds the held-out PUMAs.
-
-Tests: `python test_pick_test_states.py` (offline, seconds).
+Replaced the earlier locked-test-states design (issue #4) after a preliminary ridge
+baseline showed poor generalization to held-out states; see `src/modeling/README.md`
+and `docs/design-decisions.md` for the current design and `build_splits.py`'s own
+docstring for the details (held-out PUMAs + a nearest-neighbor buffer as the evaluation
+set, PUMA-grouped CV folds over what's left).
 
 ## Headline-variable selection (U1)
 
