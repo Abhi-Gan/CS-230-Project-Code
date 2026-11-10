@@ -18,10 +18,10 @@ docs/design-decisions.md D9-D10 for the full reasoning):
      left: `--n-folds` folds, each built from whole states (never split a state
      across folds), balanced by Census region and tract count.
 
---buffer-k is ALSO a placeholder: U4's real method picks k from a residual
-correlogram of a chunked-penalty-ridge baseline on MIND, which needs the MIND
-embedding cache (issue #25) and a working ridge baseline -- neither exists yet.
-Revisit k once that analysis can run; it does not need to block this script.
+--buffer-k: U4 picks k from a residual correlogram of the chunked-penalty ridge
+baseline on MIND (issue #28): run src/modeling/buffer_correlogram.py on the locked test
+states and pass the k it reports. Without --buffer-k, k = 10, a PLACEHOLDER, and the
+report says so.
 
 Usage:
     # quick check against a handful of states first
@@ -60,6 +60,7 @@ REPO_ROOT = HERE.parents[1]  # src/data_retrieval -> src -> repo root
 # States that must land in different CV folds when neither is a test state
 # (U3: "California and Texas, the two largest states, go in different folds").
 CA, TX = "06", "48"
+PLACEHOLDER_BUFFER_K = 10  # used only without --buffer-k; see buffer_correlogram.py
 
 
 def build_kdtree(all_points: pd.DataFrame) -> tuple[cKDTree, np.ndarray]:
@@ -146,14 +147,20 @@ def main():
                         "PLACEHOLDER if omitted -- picks --n-test-states states at random")
     p.add_argument("--n-test-states", type=int, default=5)
     p.add_argument("--puma-holdout-frac", type=float, default=0.10)
-    p.add_argument("--buffer-k", type=int, default=10,
-                   help="PLACEHOLDER pending the U4 residual-correlogram analysis")
+    p.add_argument("--buffer-k", type=int, default=None,
+                   help="buffer size from src/modeling/buffer_correlogram.py (U4); omitted: "
+                        f"{PLACEHOLDER_BUFFER_K}, a PLACEHOLDER")
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-dir", type=Path, default=None,
                    help="default: data/processed/splits (or .../splits_dryrun with --dry-run)")
     p.add_argument("--dry-run", action="store_true", help="write to a DO-NOT-USE dryrun output dir")
     args = p.parse_args()
+    buffer_k_placeholder = args.buffer_k is None
+    if buffer_k_placeholder:
+        args.buffer_k = PLACEHOLDER_BUFFER_K
+    if args.buffer_k < 1:
+        p.error("--buffer-k must be at least 1")
 
     out_dir = args.out_dir
     if out_dir is None:
@@ -208,7 +215,7 @@ def main():
     lines = [
         f"Split build{' (DRY RUN -- do not use)' if args.dry_run else ''}",
         f"seed={args.seed}  puma_holdout_frac={args.puma_holdout_frac}  "
-        f"buffer_k={args.buffer_k} (PLACEHOLDER)  n_folds={args.n_folds}",
+        f"buffer_k={args.buffer_k} ({'PLACEHOLDER' if buffer_k_placeholder else 'given'})  n_folds={args.n_folds}",
         "",
         f"test states ({'PLACEHOLDER random' if test_states_placeholder else 'provided'}): "
         + ", ".join(test_states),
