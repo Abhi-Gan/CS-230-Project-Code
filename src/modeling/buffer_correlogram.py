@@ -8,7 +8,9 @@ from 5-fold CV over random training tracts, averaged over training targets with 
 weights; take the smallest k at which neighbors' residual correlation falls below 0.1.
 
 What it does:
-  1. Loads the training pool (data.py) and puts each training tract in one of
+  1. Loads the pool (data.py): by default every filtered tract, since k has to be chosen
+     before the split exists (there are no test states since issue #34); with
+     --split-file, that split's training tracts. Each pool tract goes in one of
      --random-folds random folds (seeded), as run_ridge_baseline.py --cv random does.
   2. Cross-validates the ridge configurations (default D6's 11; --widths/--gammas to
      restrict), picks the configuration with the highest U2-weighted pooled R^2, and for
@@ -22,19 +24,18 @@ What it does:
   5. k = the smallest rank whose correlation is below --cutoff (default 0.1); also
      reported at --check-cutoffs (default 0.05, 0.2) to show how much the cutoff matters.
 
-Run it on the locked test states (no held-out PUMAs yet; k must be chosen before the
-final split exists):
+Run it over all filtered tracts (the default; no split file needed):
 
     cd src/modeling
-    python buffer_correlogram.py --test-states-file ../../data/processed/splits/test_states.json --dry-run
-    python buffer_correlogram.py --test-states-file ../../data/processed/splits/test_states.json
+    python buffer_correlogram.py --dry-run
+    python buffer_correlogram.py
     # faster: one configuration instead of D6's 11 (k barely depends on it; say so)
-    python buffer_correlogram.py --test-states-file ... --widths 3072
+    python buffer_correlogram.py --widths 3072
 
 then rebuild the split with the k it reports:
 
     cd ../data_retrieval
-    python build_splits.py --test-states <locked states> --n-test-states 0 --buffer-k <k>
+    python build_splits.py --buffer-k <k>
 
 Output, in data/runs/<run id>/artifacts/ (run id: UTC time, "buffer-k", split label,
 random suffix):
@@ -52,6 +53,7 @@ import argparse
 import csv
 import json
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -74,13 +76,9 @@ DEFAULT_ALL_TRACTS = D.PROCESSED / "ACS" / "acs_tracts_all.parquet"
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--test-states-file", type=Path,
-                     help="locked test states from pick_test_states.py (use this)")
-    src.add_argument("--dev-test-states", help="placeholder test states (development only)")
-    src.add_argument("--split-file", type=Path,
-                     help="a C4 split file; its held-out PUMAs and buffer are left out of the "
-                          "pool, so prefer --test-states-file")
+    p.add_argument("--split-file", type=Path,
+                   help="use this split's training tracts as the pool (its held-out PUMAs and "
+                        "buffer drop out of the correlogram); default: every filtered tract")
     p.add_argument("--random-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0, help="seed for the random folds")
     p.add_argument("--widths", help="truncation configurations (see run_ridge_baseline.py)")
@@ -96,6 +94,8 @@ def main():
                         "file build_splits.py's buffer uses")
     p.add_argument("--variables", type=Path, default=D.DEFAULT_VARIABLES)
     p.add_argument("--cache", type=Path, default=D.DEFAULT_CACHE)
+    p.add_argument("--allow-incomplete-build", action="store_true",
+                   help="accept a SUBSET build (e.g. build_small_subset.py's), for testing")
     p.add_argument("--out-root", type=Path, default=D.REPO_ROOT / "data" / "runs")
     p.add_argument("--dry-run", action="store_true", help="print the plan; write nothing")
     args = p.parse_args()
@@ -106,12 +106,20 @@ def main():
     cutoffs = [args.cutoff] + [c for c in parse_list(args.check_cutoffs) or [] if c != args.cutoff]
 
     t_start = time.time()
-    ds = D.load_dataset(args.tracts, args.variables, args.cache, split_file=args.split_file,
-                        test_states_file=args.test_states_file,
-                        dev_test_states=parse_list(args.dev_test_states, str),
-                        weights=args.weights)
-    source = ds.info["split"]["source"]
-    label = {"DEV": "dev", "LOCKED_STATES": "locked"}.get(source, "file")
+    with tempfile.TemporaryDirectory() as tmp:
+        split_file = args.split_file
+        if split_file is None:  # every filtered tract in the pool; folds are redrawn below
+            g = pd.read_parquet(args.tracts, columns=["GEOID"])["GEOID"].astype(str)
+            split_file = Path(tmp) / "all_train.parquet"
+            pd.DataFrame({"GEOID": g, "split": "train",
+                          "cv_fold": np.arange(len(g)) % 2}).to_parquet(split_file, index=False)
+        ds = D.load_dataset(split_file, tracts_path=args.tracts, variables_path=args.variables,
+                            cache_path=args.cache, weights=args.weights,
+                            allow_incomplete_build=args.allow_incomplete_build)
+    source = "file" if args.split_file else "all"
+    ds.info["split"] = ({"source": "all filtered tracts"} if source == "all"
+                        else ds.info["split"])
+    label = source
     rows = ds.rows("train")
     if not (ds.tracts["role"].to_numpy()[rows] == "train").all():
         sys.exit("internal error: non-train tracts in the training pool; nothing was run")
@@ -127,7 +135,7 @@ def main():
     allp = pd.read_parquet(args.all_tracts, columns=["GEOID", "lat", "lon"])
     allp["GEOID"] = allp["GEOID"].astype(str)
 
-    print(f"Split: {source}; training pool {len(rows):,} tracts in {args.random_folds} random "
+    print(f"Pool: {'every filtered tract' if source == 'all' else args.split_file};  {len(rows):,} tracts in {args.random_folds} random "
           f"folds (seed {args.seed}); {len(ds.targets)} targets ({args.weights} weights), "
           f"{len(patterns)} missingness patterns; configurations: "
           + ", ".join(f"w{wd}/g{g:g}" for wd, g in configs))
@@ -135,7 +143,7 @@ def main():
           f"cutoffs {cutoffs}")
     if source == "file":
         print("Note: a split file's held-out PUMAs and buffer aren't in the pool, so their "
-              "neighbors drop out of the correlogram; prefer --test-states-file.")
+              "neighbors drop out of the correlogram; the default pool is every filtered tract.")
 
     if args.dry_run:
         e = time_one_eigh(d)
@@ -221,9 +229,8 @@ def main():
                 + (", crosses back above the cutoff" if tail >= c else "") + ")")
 
     lines = [f"Buffer k from the residual correlogram (U4): {run_id}",
-             {"DEV": "DEV SPLIT: placeholder test states; for development only",
-              "LOCKED_STATES": f"Locked test states {ds.info['split'].get('test_states')}"}.get(
-                 source, f"Split file: {args.split_file} (held-out PUMAs and buffer not in pool)"),
+             ("Pool: every filtered tract (no split file)" if source == "all" else
+              f"Pool: training tracts of {args.split_file} (held-out PUMAs and buffer left out)"),
              f"Ridge (D8) on MIND, {args.random_folds} random folds (seed {args.seed}) over "
              f"{len(rows):,} training-pool tracts; configuration width {config[0]}, gamma "
              f"{config[1]:g} (highest of {len(configs)}, weighted pooled R^2 {scores[best_c]:.4f}); "
@@ -242,8 +249,7 @@ def main():
                      f"{in_pool[j - 1]:>7.2f}" + "".join(f"  {fam_curves[f][j - 1]:>10.3f}" for f in fams))
     if k is not None:
         lines += ["", "Rebuild the split with it (from src/data_retrieval/):",
-                  f"  python build_splits.py --test-states <locked states> --n-test-states 0 "
-                  f"--buffer-k {k}"]
+                  f"  python build_splits.py --buffer-k {k}"]
     lines += ["", f"Artifacts: {out}"]
     text = "\n".join(lines)
     (out / "report.txt").write_text(text + "\n")

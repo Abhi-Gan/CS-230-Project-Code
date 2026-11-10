@@ -32,22 +32,19 @@ never be committed.)
    Each report records the SHA-256 of the cache it checked. The loader refuses a cache
    whose current report says FAIL, warns about one without a current check report, and
    ignores (with a warning) a report written for a different cache file.
-3. A split, one of three:
-   - `--test-states-file`: the lock from `src/data_retrieval/pick_test_states.py`. Use this
-     for the milestone. CV folds are built here by U3's rule, without held-out PUMAs, so
-     the training pool is about 10% larger than in the final split.
-   - `--split-file`: the C4 split file from `build_splits.py` (PR #26), for the final
-     experiments.
-   - `--dev-test-states`: placeholder states, for development only. Choose nothing from
-     its results, since the real test states may be among its training states.
+3. A split file from `build_splits.py` (issue #34): held-out PUMAs + buffer, PUMA-grouped
+   CV folds over what's left. For fast iteration, point `--split-file`, `--tracts` and
+   `--cache` at `build_small_subset.py` + `build_splits.py`'s small output instead, with
+   `--allow-incomplete-build` (a subset build's `BUILD_INFO.txt` says SUBSET).
 
 ## Running the ridge baseline
 
     cd src/modeling
-    python run_ridge_baseline.py --dev-test-states 04,13,17,37,42 --dry-run   # plan + time estimate
-    python run_ridge_baseline.py --dev-test-states 04,13,17,37,42             # dev run
-    python run_ridge_baseline.py --test-states-file ../../data/processed/splits/test_states.json
+    python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet --dry-run
     python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet
+    python run_ridge_baseline.py --split-file ../../data/processed-small/splits/splits.parquet \
+        --tracts ../../data/processed-small/ACS/acs_tracts_filtered.parquet \
+        --cache ../../data/processed-small/mind_embeddings/mind_cache.npz --allow-incomplete-build
     python run_ridge_baseline.py --split-file ... --cv random                 # random-tract folds
     python run_ridge_baseline.py ... --widths 64,128,256,512,1024,2048,3072   # D5 curve only
     python run_ridge_baseline.py ... --widths 3072 --gammas 10                # 2 configurations
@@ -64,16 +61,11 @@ one core with ~15 patterns, and less on a multi-core laptop. `--dry-run` times o
 eigendecomposition on your machine and estimates the run; at full scale its estimate
 was within 3% of the measured time.
 
-For `--test-states-file` and `--dev-test-states`, the CV folds are built here by U3's
-greedy rule: `--n-folds` (default 5) and `--fold-seed` (ties only; default 0), recorded in
-`run_info.json`. A `--split-file` brings its own folds. The report marks the
-configuration with the highest score. It is picked on the same folds, so as a single
-"best configuration" number it is slightly optimistic: say so where you report it, or
-list every configuration.
-
-The example dev test states are placeholders, not a proposal. Dev runs are labeled DEV
-in the run folder name and the report. Their split has no held-out PUMAs or buffers
-(U4), so their numbers are for development only.
+The split file brings its own PUMA-grouped folds (build_splits.py), recorded in
+`run_info.json`. The report marks the configuration with
+the highest score. It is picked on the same folds, so as a single "best configuration"
+number it is slightly optimistic: say so where you report it, or list every
+configuration.
 
 **What it fits.** For each target and configuration (D6: widths 64 to 3072 at gamma 1;
 gamma 3, 10, 100, 1000 at full width), ridge with an unpenalized intercept on
@@ -102,12 +94,12 @@ jackknife over folds (each fold left out in turn); with 5 folds it's a rough gui
 `summary.csv` also lists the mean of per-fold R^2 (the unstable old way) for comparison
 only.
 
-**State-grouped vs random folds.** `--cv state` (the default) uses the split's
-state-grouped folds (U3): every validation tract is in a state the fit never saw, the
-same kind of gap as the final test. `--cv random` puts each training tract in a random
-fold, so its neighbors are in training. The gap between the two shows the spatial
-leakage the partitioning design avoids. U4's buffer correlogram also uses random folds
-(#28); `buffer_correlogram.py` below runs it.
+**Split vs random folds.** `--cv split` (the default) uses the split file's own CV
+folds, PUMA-grouped by default (U3): every validation tract is in a PUMA the fit never
+saw, the same kind of gap as the held-out-PUMA test. `--cv random` puts each training
+tract in a random fold, so its neighbors are in training. The gap between the two shows
+the spatial leakage the partitioning design avoids. U4's buffer correlogram also uses
+random folds (#28); `buffer_correlogram.py` below runs it.
 
 **Outputs**, in `data/runs/<run id>/artifacts/`:
 - `report.txt`: summary;
@@ -127,49 +119,48 @@ weights; k is the smallest neighbor rank at which neighbors' residual correlatio
 below 0.1.
 
     cd src/modeling
-    python buffer_correlogram.py --test-states-file ../../data/processed/splits/test_states.json --dry-run
-    python buffer_correlogram.py --test-states-file ../../data/processed/splits/test_states.json
-    python buffer_correlogram.py --test-states-file ... --widths 3072    # one configuration, faster
+    python buffer_correlogram.py --dry-run
+    python buffer_correlogram.py
+    python buffer_correlogram.py --widths 3072    # one configuration, faster
 
 It cross-validates the configurations on random folds, takes the one with the highest
 weighted pooled R^2 and each fold's alpha chosen on the other folds, and predicts each
-training tract from the fit on the other folds. For neighbor rank j (the j-th nearest
-tract out of *all* tracts in `acs_tracts_all.parquet`, the same neighbors
-`build_splits.py`'s buffer drops), it correlates each training tract's residual with its
-j-th neighbor's, per target, then averages over targets with the U2 weights. The report
-gives k at the cutoff (0.1) and at 0.05 and 0.2, to show how much the cutoff matters,
-with the median distance at each rank and whether the curve rises back above a cutoff
-after crossing it. The rank that first falls below the cutoff is itself buffered (the
-rule read literally), one rank more conservative than the minimal buffer.
+tract from the fit on the other folds. For neighbor rank j (the j-th nearest tract out
+of *all* tracts in `acs_tracts_all.parquet`, the same neighbors `build_splits.py`'s
+buffer drops), it correlates each tract's residual with its j-th neighbor's, per
+target, then averages over targets with the U2 weights. The report gives k at the
+cutoff (0.1) and at 0.05 and 0.2, to show how much the cutoff matters, with the median
+distance at each rank and whether the curve rises back above a cutoff after crossing
+it. The rank that first falls below the cutoff is itself buffered (the rule read
+literally), one rank more conservative than the minimal buffer.
 
-Run it on the locked test states, not a split file: k has to be chosen before the final
-split exists, and a split file's held-out PUMAs and buffer would drop out of the pool.
-Then rebuild the split with the k it reports:
+The pool is every filtered tract by default: k has to be chosen before the split exists,
+and a split file's held-out PUMAs and buffer would drop out of the pool (`--split-file`
+uses one anyway). Then rebuild the split with the k it reports:
 
     cd src/data_retrieval
-    python build_splits.py --test-states <locked states> --n-test-states 0 --buffer-k <k>
+    python build_splits.py --buffer-k <k>
 
-Time: the CV costs what `run_ridge_baseline.py --cv random` does for the same
-configurations, plus one more fold pass at the chosen configuration; `--dry-run`
-estimates it. The correlogram step itself, timed on synthetic data of full size (75,000
-tracts, 389 targets, `--kmax 200`), took about 2 minutes and 2.2 GB peak memory on a
-laptop; the whole run needs about 3 GB. The real-data run hasn't been timed yet. Outputs, in `data/runs/<time>-buffer-k-<label>-<id>/artifacts/`:
-`report.txt`, `correlogram.csv` (one row per rank, also per family), `correlogram.npz`,
-`oof_residuals.npz` (residuals per training tract and target) and `run_info.json`.
+Time: on all filtered tracts, each full-width configuration takes about 7 minutes of
+CV on a laptop, the refit at the chosen one about 7 more, and the correlogram about 2
+(`--widths 3072`: about 16 minutes in all; D6's 11 configurations: about 45). `--dry-run`
+estimates it, somewhat high. It needs about 3 GB of memory. Outputs, in
+`data/runs/<time>-buffer-k-<all|file>-<id>/artifacts/`: `report.txt`, `correlogram.csv`
+(one row per rank, also per family), `correlogram.npz`, `oof_residuals.npz` (residuals
+per pool tract and target) and `run_info.json`. Results so far:
+[`docs/buffer-k-correlogram-results.txt`](../../docs/buffer-k-correlogram-results.txt).
 
-## Split-file format (build_splits.py, PR #26)
+## Split-file format (build_splits.py, issue #34)
 
 A parquet or CSV with:
 - `GEOID`;
-- `split`: `train`, `held_out_puma`, `buffer` or `test_state`;
+- `split`: `train`, `held_out_puma` or `buffer`;
 - `cv_fold`: 0..K-1 for train rows, -1 otherwise.
 
 `read_split_file()` in `data.py` maps the split values to the loader's internal roles; if
 `build_splits.py` changes its columns, that function is the only place to adapt. The
 loader refuses:
-- a split file whose test states differ from the locked ones in
-  `data/processed/splits/test_states.json` (it warns if there's no lock file);
-- a filtered tract without a role, or a train tract in a test state;
+- a filtered tract without a role;
 - a train tract without a fold, or a non-train tract with one.
 
 ## Not here yet
