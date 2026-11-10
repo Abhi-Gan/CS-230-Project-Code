@@ -119,9 +119,12 @@ def fold_sd(n, s, G, xmin, xmax):
 
 
 def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.ndarray,
-                   configs, alphas=ALPHAS, log=print):
+                   configs, alphas=ALPHAS, log=print, plain: bool = False, only_fold=None):
     """Exact K-fold ridge CV. X: N x d (any float dtype); Y: N x V with NaN = missing;
     rows: the training-pool rows to use; folds: fold id (0..K-1) for each of those rows.
+    plain=True: inputs that aren't MIND (e.g. an MLP embedding, for U5's probes): any
+    widths up to X's width, no chunk scaling (gamma must be 1). only_fold=f: fit on the
+    other folds and score only fold f (the other folds' outputs stay NaN).
     Returns a dict of arrays:
         sse    (K, n_configs, n_alphas, V)  squared error on each validation fold
         sst    (K, V)  variance around each validation fold's own mean (>= 0)
@@ -132,8 +135,12 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
     folds = np.asarray(folds)
     K = int(folds.max()) + 1
     d, V = X.shape[1], Y.shape[1]
-    for w, _ in configs:
-        chunk_edges(w)  # validates each width
+    for w, g in configs:
+        if plain:
+            if not 1 <= w <= d or g != 1:
+                raise ValueError(f"plain configs need 1 <= width <= {d} and gamma 1; got {(w, g)}")
+        else:
+            chunk_edges(w)  # validates each width
         if w > d:
             raise ValueError(f"config width {w} exceeds the input width {d}")
     Yp = Y[rows]
@@ -158,7 +165,7 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
     n_val = np.zeros((K, V), dtype=int)
     alphas = np.asarray(alphas, dtype=float)
     t0 = time.time()
-    for f in range(K):
+    for f in (range(K) if only_fold is None else [int(only_fold)]):
         nf, sf, Gf, XYf, syf, syyf = stats[f]
         bn, bs, bG = tot[0] - nf, tot[1] - sf, tot[2] - Gf
         bXY, bsy = tot[3] - XYf, tot[4] - syf
@@ -188,7 +195,7 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
             ok = sst > 1e-12 * np.maximum(syyv, 1e-300)
             SST[f, T] = np.where(ok, np.maximum(sst, 0.0), 0.0)  # constant fold: SST 0
             for c, (w, gamma) in enumerate(configs):
-                a = Dinv[:w] * chunk_scale(w, gamma)
+                a = Dinv[:w] if plain else Dinv[:w] * chunk_scale(w, gamma)
                 A = a[:, None] * C[:w, :w] * a[None, :]
                 lam, Q = np.linalg.eigh(A)
                 lam = np.clip(lam, 0.0, None)
