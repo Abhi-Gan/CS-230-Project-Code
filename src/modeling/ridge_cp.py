@@ -212,6 +212,72 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
     return {"sse": SSE, "sst": SST, "r2": R2, "n_val": n_val}
 
 
+def oof_predictions(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.ndarray,
+                    config, alpha_index: np.ndarray, alphas=ALPHAS, log=print) -> np.ndarray:
+    """Out-of-fold predictions for one configuration (width, gamma): each training-pool
+    tract is predicted by the fit on the other folds, the same model as cross_validate
+    (features standardized with all of the fold's training rows, chunk-scaled; intercept
+    unpenalized; each target fit where it is observed). alpha_index: (K, V), the alpha
+    for each fold and target (e.g. select()'s held-out-fold choice); -1 leaves it NaN.
+    Returns P (len(rows), V), aligned with rows; NaN where the target is missing, its fit
+    has fewer than 2 training rows, or alpha_index is -1. Residuals are Y[rows] - P."""
+    rows = np.asarray(rows)
+    folds = np.asarray(folds)
+    K = int(folds.max()) + 1
+    w, gamma = config
+    chunk_edges(w)
+    if w > X.shape[1]:
+        raise ValueError(f"config width {w} exceeds the input width {X.shape[1]}")
+    alpha_index = np.asarray(alpha_index)
+    if alpha_index.shape != (K, Y.shape[1]):
+        raise ValueError(f"alpha_index must be (K, V) = {(K, Y.shape[1])}, got {alpha_index.shape}")
+    alphas = np.asarray(alphas, dtype=float)
+    Yp = Y[rows]
+    Y0 = np.where(np.isnan(Yp), 0.0, Yp)
+    patterns = missingness_patterns(Yp)
+    P = np.full(Yp.shape, np.nan)
+
+    t0 = time.time()
+    fold_rows = [np.flatnonzero(folds == f) for f in range(K)]
+    stats = [_sums(X, rows[fr], Y0[fr]) for fr in fold_rows]
+    tot = [sum(st[i] for st in stats) for i in range(6)]
+    fmin = np.array([X[rows[fr]].min(axis=0) for fr in fold_rows], dtype=np.float64)
+    fmax = np.array([X[rows[fr]].max(axis=0) for fr in fold_rows], dtype=np.float64)
+    for f in range(K):
+        nf, sf, Gf, XYf, syf, _ = stats[f]
+        bn, bs, bG = tot[0] - nf, tot[1] - sf, tot[2] - Gf
+        bXY, bsy = tot[3] - XYf, tot[4] - syf
+        sd = fold_sd(bn, bs, bG, np.delete(fmin, f, axis=0).min(axis=0),
+                     np.delete(fmax, f, axis=0).max(axis=0))
+        a = (1.0 / sd[:w]) * chunk_scale(w, gamma)
+        for T, miss in patterns:
+            m_tr = miss[folds[miss] != f]
+            n_mt, s_mt, G_mt, _, _, _ = _sums(X, rows[m_tr])
+            nR, sR, GR = bn - n_mt, bs - s_mt, bG - G_mt
+            if nR < 2:
+                continue
+            va = np.setdiff1d(fold_rows[f], miss, assume_unique=True)  # observed val positions
+            if len(va) == 0:
+                continue
+            xbar = sR / nR
+            C = GR - nR * np.outer(xbar, xbar)
+            sy_tr = bsy[T]
+            ybar = sy_tr / nR
+            b = bXY[:, T] - np.outer(xbar, sy_tr)
+            A = a[:, None] * C[:w, :w] * a[None, :]
+            lam, Q = np.linalg.eigh(A)
+            lam = np.clip(lam, 0.0, None)
+            u = Q.T @ (a[:, None] * b[:w])
+            Xc = X[rows[va], :w].astype(np.float64) - xbar[:w]
+            ai = alpha_index[f, T]
+            for k in np.unique(ai[ai >= 0]):
+                cols = np.flatnonzero(ai == k)
+                coef = a[:, None] * (Q @ (u[:, cols] / (lam + alphas[k])[:, None]))
+                P[va[:, None], T[cols][None, :]] = ybar[cols] + Xc @ coef
+        log(f"out-of-fold predictions, fold {f + 1}/{K}: {time.time() - t0:.0f}s elapsed")
+    return P
+
+
 # ---------------------------------------------------------------------------------------
 # selection and summaries
 # ---------------------------------------------------------------------------------------

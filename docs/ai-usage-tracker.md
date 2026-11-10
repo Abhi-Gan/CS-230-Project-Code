@@ -77,3 +77,24 @@ Claude Code should automatically track AI usage for us to disclose here:
 - Regenerated `data/processed-small/splits/` and `data/processed/splits/`
   with the rewritten `build_splits.py`.
 
+
+## 2026-11-09 — Claude Code (Opus 5.5), Anthony
+
+- U4 buffer k (#28): wrote the residual-correlogram analysis that picks
+  `build_splits.py --buffer-k`, following the rule in the Overleaf notes (U4).
+  Added out-of-fold predictions to the D8 ridge (`ridge_cp.oof_predictions`),
+  `src/modeling/correlogram.py` (neighbor ranks over all tracts, per-rank
+  residual correlation, U2-weighted curve, k at a cutoff) and
+  `src/modeling/buffer_correlogram.py` (the run, with k reported at cutoffs
+  0.1, 0.05 and 0.2). `build_splits.py` now labels k as PLACEHOLDER only when
+  `--buffer-k` is omitted.
+- Interpretation choices made with the AI, to check: "neighbors" = the j-th
+  nearest of all tracts (same as the buffer); per-rank Pearson correlation per
+  target; the first rank below the cutoff is itself buffered (literal reading,
+  one rank more conservative than the minimal buffer); ridge configuration =
+  the highest weighted pooled R^2 on the random folds, alpha chosen on the
+  other folds.
+- Tests (`test_modeling.py` O1-O2, C1-C4, E6-E8): out-of-fold predictions
+  against a direct solve, neighbor ranks against brute force, correlations
+  against `np.corrcoef`, and a synthetic field with a known correlogram. Not
+  yet run on the real data (no local data or AWS access in that session).

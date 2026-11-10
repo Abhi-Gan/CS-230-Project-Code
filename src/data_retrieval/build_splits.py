@@ -17,9 +17,10 @@ via held-out PUMAs instead of extrapolation to unseen states):
      left, `--n-folds` folds, each built from whole PUMAs (never split a PUMA across
      folds), balanced by Census region and tract count.
 
---buffer-k is a placeholder: U4's real method picks k from a residual correlogram of a
-chunked-penalty-ridge baseline on MIND (issue #28). Revisit k once that analysis runs;
-it does not need to block this script.
+--buffer-k: U4 picks k from a residual correlogram of the chunked-penalty ridge
+baseline on MIND (issue #28, src/modeling/buffer_correlogram.py). The default, 9, is
+that analysis's result over all filtered tracts (docs/buffer-k-correlogram-results.txt);
+rerun it and pass the new k if the tracts, targets or MIND cache change.
 
 Usage:
     # quick check first
@@ -53,6 +54,8 @@ from scipy.spatial import cKDTree
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]  # src/data_retrieval -> src -> repo root
+
+TUNED_BUFFER_K = 9  # U4's correlogram (docs/buffer-k-correlogram-results.txt)
 
 
 def build_kdtree(all_points: pd.DataFrame) -> tuple[cKDTree, np.ndarray]:
@@ -122,14 +125,20 @@ def main():
                    help="the all-tracts file, for the buffer's nearest-neighbor search "
                         "(excluded tracts still count as neighbors, per C4)")
     p.add_argument("--puma-holdout-frac", type=float, default=0.10)
-    p.add_argument("--buffer-k", type=int, default=10,
-                   help="PLACEHOLDER pending the U4 residual-correlogram analysis (issue #28)")
+    p.add_argument("--buffer-k", type=int, default=None,
+                   help=f"buffer size (U4); default {TUNED_BUFFER_K}, from "
+                        "src/modeling/buffer_correlogram.py")
     p.add_argument("--n-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-dir", type=Path, default=None,
                    help="default: data/processed/splits (or .../splits_dryrun with --dry-run)")
     p.add_argument("--dry-run", action="store_true", help="write to a DO-NOT-USE dryrun output dir")
     args = p.parse_args()
+    buffer_k_tuned = args.buffer_k is None
+    if buffer_k_tuned:
+        args.buffer_k = TUNED_BUFFER_K
+    if args.buffer_k < 1:
+        p.error("--buffer-k must be at least 1")
 
     out_dir = args.out_dir
     if out_dir is None:
@@ -173,7 +182,7 @@ def main():
     lines = [
         f"Split build{' (DRY RUN -- do not use)' if args.dry_run else ''}",
         f"seed={args.seed}  puma_holdout_frac={args.puma_holdout_frac}  "
-        f"buffer_k={args.buffer_k} (PLACEHOLDER)  n_folds={args.n_folds}",
+        f"buffer_k={args.buffer_k} ({'tuned, U4 correlogram' if buffer_k_tuned else 'given'})  n_folds={args.n_folds}",
         "",
         "tracts per split:",
         counts.to_string(),
