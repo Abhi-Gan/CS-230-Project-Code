@@ -308,12 +308,28 @@ def raises(fn, text):
     return False
 
 
+def write_split(rp: "Repo", path: Path, n_folds=5, n_held_out=3, n_buffer=2) -> Path:
+    """A valid split file over rp's tracts (issue #34's format): a few held_out_puma, a
+    few buffer, the rest train in n_folds folds."""
+    sp = rp.tracts[["GEOID"]].copy()
+    sp["split"] = "train"
+    sp.loc[sp.index[:n_held_out], "split"] = "held_out_puma"
+    sp.loc[sp.index[n_held_out:n_held_out + n_buffer], "split"] = "buffer"
+    sp["cv_fold"] = -1
+    train_idx = sp.index[sp["split"] == "train"]
+    sp.loc[train_idx, "cv_fold"] = np.arange(len(train_idx)) % n_folds
+    sp.to_parquet(path, index=False)
+    return path
+
+
 def data_tests(tmp: Path):
     rp = Repo(tmp / "repo")
     P = rp.paths()
+    split_path = write_split(rp, tmp / "split.parquet")
+
     with warnings.catch_warnings(record=True) as wlist:
         warnings.simplefilter("always")
-        ds = D.load_dataset(**P, dev_test_states=["36", "13"])
+        ds = D.load_dataset(split_path, **P)
     ok("L1 loads, and each tract's embedding is its own (cache rows joined by GEOID, not "
        "position)", np.array_equal(ds.X, emb_of(ds.tracts["GEOID"].to_numpy(dtype=str)))
        and len(ds.tracts) == len(rp.tracts) and not wlist, [str(w.message) for w in wlist])
@@ -329,90 +345,44 @@ def data_tests(tmp: Path):
        np.isclose(t["weight"].sum(), 1) and np.isclose(t.loc["T1_002", "weight"], 0.125)
        and np.isclose(t.loc["M_001", "weight"], 0.25) and np.isclose(t.loc["pop_density", "weight"], 0.25)
        and "T1_001" not in t.index)
-    uni = D.load_dataset(**P, dev_test_states=["36"], weights="uniform", hash_inputs=False)
+    uni = D.load_dataset(split_path, **P, weights="uniform", hash_inputs=False)
     ok("L4 uniform weights", np.allclose(uni.targets["weight"], 0.2))
-    fam = D.load_dataset(**P, dev_test_states=["36"], exclude_families=["housing"], hash_inputs=False)
+    fam = D.load_dataset(split_path, **P, exclude_families=["housing"], hash_inputs=False)
     ok("L5 excluding a family drops its targets and renormalizes the weights",
        set(fam.targets["family"]) == {"demographics", "economic"} and fam.Y.shape[1] == 3
        and np.isclose(fam.targets["weight"].sum(), 1)
-       and raises(lambda: D.load_dataset(**P, dev_test_states=["36"], exclude_families=["nope"]),
+       and raises(lambda: D.load_dataset(split_path, **P, exclude_families=["nope"]),
                   "matches no target family"))
 
-    tr = ds.tracts
-    test_rows = tr["state_fips"].isin(["36", "13"])
-    fold_of_state = tr[~test_rows].groupby("state_fips")["cv_fold"].nunique()
-    st_fold = tr[~test_rows].groupby("state_fips").agg(f=("cv_fold", "first"), r=("region", "first"))
-    spread = all(g["f"].nunique() == min(len(g), 5) for _, g in st_fold.groupby("r"))
-    ca_tx = st_fold["f"].reindex(["06", "48"])
-    ds2 = D.load_dataset(**P, dev_test_states=["36", "13"], hash_inputs=False)
-    ok("L6 dev split: test states are 'test' with no fold; each state sits in one fold; CA "
-       "and TX in different folds; each region's states spread over as many folds as "
-       "possible (U3); repeatable",
-       (tr.loc[test_rows, "role"] == "test").all() and (tr.loc[test_rows, "cv_fold"] == -1).all()
-       and (tr.loc[~test_rows, "role"] == "train").all() and (fold_of_state == 1).all()
-       and ca_tx["06"] != ca_tx["48"] and spread
-       and tr["cv_fold"].equals(ds2.tracts["cv_fold"])
-       and ds.info["split"]["source"] == "DEV", st_fold.to_string())
+    ok("L6 train tracts all have a fold, held-out-PUMA/buffer tracts have none, and roles "
+       "match the split file's split column",
+       (ds.tracts.loc[ds.tracts["role"] == "train", "cv_fold"] >= 0).all()
+       and (ds.tracts.loc[ds.tracts["role"] != "train", "cv_fold"] == -1).all()
+       and set(ds.tracts.loc[ds.tracts["role"] == "heldout"].index) == set(range(3))
+       and set(ds.tracts.loc[ds.tracts["role"] == "buffer"].index) == set(range(3, 5)))
 
-    # national-sized: 4 regions x 9 states, so every fold can get every region
-    rng = np.random.default_rng(11)
-    fake = []
-    for r_i, region in enumerate(["Northeast", "Midwest", "South", "West"]):
-        for k in range(9):
-            st = f"{10 + r_i * 9 + k:02d}"
-            size = 9000 if st == "37" else 7000 if st == "28" else int(rng.integers(300, 3500))
-            fake += [{"GEOID": f"{st}001{i:06d}", "state_fips": st, "region": region}
-                     for i in range(size)]
-    fake = pd.DataFrame(fake)
-    dsp = D.make_dev_split(fake, ["10", "19"], 5, 0).merge(fake, on="GEOID")
-    trn = dsp[dsp["role"] == "train"]
-    regions_per_fold = trn.groupby("cv_fold")["region"].nunique()
-    sizes = trn.groupby("cv_fold").size()
-    big2 = trn[trn["state_fips"].isin(["37", "28"])].groupby("state_fips")["cv_fold"].first()
-    ok("L6b dev split on 36 states: every fold has every region, the two largest states are "
-       f"in different folds, fold sizes within 25% of each other ({sizes.min():,}-{sizes.max():,})",
-       (regions_per_fold == 4).all() and big2["37"] != big2["28"]
-       and sizes.max() / sizes.min() < 1.25, (regions_per_fold.to_dict(), sizes.to_dict()))
-
-    # split files
-    # build_splits.py's format (PR #26): a 'split' column with its own vocabulary
-    sp = rp.tracts[["GEOID", "state_fips"]].copy()
-    sp["split"] = np.where(sp["state_fips"] == "36", "test_state", "train")
-    sp["cv_fold"] = np.where(sp["split"] == "train", sp["state_fips"].astype(int) % 3, -1)
-    sp.loc[sp.index[:3], ["split", "cv_fold"]] = ["held_out_puma", -1]
-    sp.loc[sp.index[3:5], ["split", "cv_fold"]] = ["buffer", -1]
-    split_lock = tmp / "split_lock.json"   # the tests' own lock: never the repo's real one
-    split_lock.write_text(json.dumps({"locked": True, "test_states": ["36"]}))
-    PL = dict(P, lock_file=split_lock)
-    extra = pd.DataFrame({"GEOID": ["99999999999"], "state_fips": ["99"], "split": ["train"],
-                          "cv_fold": [0]})
-    good = pd.concat([sp, extra])
-    _, fold_ids = np.unique(good["cv_fold"].where(good["cv_fold"] >= 0), return_inverse=True)
-    good["cv_fold"] = np.where(good["cv_fold"] >= 0, good["cv_fold"], -1)
-    good.drop(columns="state_fips").to_parquet(tmp / "split.parquet", index=False)
-    dsf = D.load_dataset(**PL, split_file=tmp / "split.parquet")
+    # split files: build_splits.py's format (issue #34): a 'split' column, values
+    # train/held_out_puma/buffer
+    base = pd.read_parquet(split_path)
+    extra = pd.DataFrame({"GEOID": ["99999999999"], "split": ["train"], "cv_fold": [0]})
+    pd.concat([base, extra]).to_parquet(tmp / "split_extra.parquet", index=False)
+    dsf = D.load_dataset(tmp / "split_extra.parquet", **P)
     ok("L7 split file (build_splits.py's format): split values mapped to roles, folds joined "
        "by GEOID; tracts not in the tract file ignored",
        (dsf.tracts["role"].iloc[:3] == "heldout").all()
        and (dsf.tracts["role"].iloc[3:5] == "buffer").all()
-       and set(dsf.tracts.loc[dsf.tracts["state_fips"] == "36", "role"]) == {"test"}
        and len(dsf.tracts) == len(rp.tracts)
        and dsf.info["split"]["source"] == "file" and len(dsf.info["split"]["sha256"]) == 64)
 
     def bad_split(edit, name):
-        s2 = good.drop(columns="state_fips").copy()
+        s2 = base.copy()
         edit(s2)
         s2.to_parquet(tmp / f"{name}.parquet", index=False)
         return tmp / f"{name}.parquet"
 
-    nyc = rp.tracts.index[rp.tracts["state_fips"] == "36"][0]
     cases = [
         ("a filtered tract missing from the split",
          bad_split(lambda s: s.drop(s.index[10], inplace=True), "miss"), "have no role"),
-        ("a train tract in a test state",
-         bad_split(lambda s: s.loc.__setitem__((s["GEOID"] == rp.tracts.loc[nyc + 1, "GEOID"],
-                                                ["split", "cv_fold"]), ["train", 0]), "leak"),
-         "train tracts are in test states"),
         ("a train tract without a fold",
          bad_split(lambda s: s.loc.__setitem__((s.index[20], "cv_fold"), -1), "nofold"),
          "without a CV fold"),
@@ -423,43 +393,30 @@ def data_tests(tmp: Path):
          "lacks columns ['split']"),
     ]
     for label, path, text in cases:
-        ok(f"L8 split file refused: {label}",
-           raises(lambda: D.load_dataset(**PL, split_file=path), text))
-
-    other_lock = tmp / "other_lock.json"
-    other_lock.write_text(json.dumps({"locked": True, "test_states": ["12"]}))
-    mismatch = raises(lambda: D.load_dataset(**P, lock_file=other_lock,
-                                             split_file=tmp / "split.parquet"), "differ from the locked")
-    with warnings.catch_warnings(record=True) as wl:
-        warnings.simplefilter("always")
-        D.load_dataset(**P, lock_file=tmp / "no_lock_here.json", split_file=tmp / "split.parquet",
-                       hash_inputs=False)
-    ok("L16 a split file whose test states differ from the lock is refused; with no lock file "
-       "it loads with a warning", mismatch
-       and any("can't check the split file's test states" in str(w.message) for w in wl))
+        ok(f"L8 split file refused: {label}", raises(lambda: D.load_dataset(path, **P), text))
 
     # read-side guards
     (rp.acs / "BUILD_INFO.txt").rename(rp.acs / "BUILD_INFO.bak")
-    no_bi = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "didn't finish")
+    no_bi = raises(lambda: D.load_dataset(split_path, **P), "didn't finish")
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always")
-        D.load_dataset(**P, dev_test_states=["36"], allow_incomplete_build=True, hash_inputs=False)
+        D.load_dataset(split_path, **P, allow_incomplete_build=True, hash_inputs=False)
     (rp.acs / "BUILD_INFO.bak").rename(rp.acs / "BUILD_INFO.txt")
     (rp.acs / "BUILD_INFO.txt").write_text("States: SUBSET, 2 of 49\n")
-    subset = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "SUBSET")
+    subset = raises(lambda: D.load_dataset(split_path, **P), "SUBSET")
     (rp.acs / "BUILD_INFO.txt").write_text("Settings ID: abc123 (x)\nStates: all 49\n")
     ok("L9 missing BUILD_INFO.txt or a SUBSET build is refused (override only warns)",
        no_bi and subset and any("didn't finish" in str(w.message) for w in wl))
 
     (rp.mind / "mind_cache_check.txt").write_text("Result: FAIL (1 failed)\n")
-    failed = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "says FAIL")
+    failed = raises(lambda: D.load_dataset(split_path, **P), "says FAIL")
     (rp.mind / "mind_cache_check.txt").unlink()
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always")
-        D.load_dataset(**P, dev_test_states=["36"], hash_inputs=False)
+        D.load_dataset(split_path, **P, hash_inputs=False)
     (rp.mind / "mind_cache_check.txt").write_text("Result: PASS\n")
     (rp.mind / "mind_cache_spotcheck.txt").write_text("Result: FAIL; rebuild it\n")
-    spot = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "says FAIL")
+    spot = raises(lambda: D.load_dataset(split_path, **P), "says FAIL")
     (rp.mind / "mind_cache_spotcheck.txt").unlink()
     ok("L10 a failed cache check or spot check is refused; an unchecked cache warns",
        failed and spot and any("check_mind_cache.py" in str(w.message) for w in wl))
@@ -468,13 +425,13 @@ def data_tests(tmp: Path):
     keep = dict(z)
     z2 = {k: v[1:] for k, v in z.items()}
     np.savez(rp.mind / "mind_cache.npz", **z2)
-    miss_emb = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "no MIND embedding")
+    miss_emb = raises(lambda: D.load_dataset(split_path, **P), "no MIND embedding")
     z3 = dict(keep); z3["lat"] = z3["lat"].copy(); z3["lat"][0] += 0.01
     np.savez(rp.mind / "mind_cache.npz", **z3)
-    stale = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "stale cache")
+    stale = raises(lambda: D.load_dataset(split_path, **P), "stale cache")
     z4 = dict(keep); z4["embedding"] = z4["embedding"].copy(); z4["embedding"][0, 0] = np.nan
     np.savez(rp.mind / "mind_cache.npz", **z4)
-    nan_emb = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "NaN/inf")
+    nan_emb = raises(lambda: D.load_dataset(split_path, **P), "NaN/inf")
     np.savez(rp.mind / "mind_cache.npz", **keep)
     ok("L11 a tract without an embedding, a stale cache, or NaN embeddings are refused",
        miss_emb and stale and nan_emb)
@@ -482,48 +439,25 @@ def data_tests(tmp: Path):
     (rp.mind / "mind_cache_check.txt").write_text(f"INFO  file  sha256 {'0' * 64}\nResult: FAIL\n")
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always")
-        stale_ok = D.load_dataset(**P, dev_test_states=["36"], hash_inputs=False)
+        stale_ok = D.load_dataset(split_path, **P, hash_inputs=False)
     stale_warned = any("different cache file" in str(w.message) for w in wl) and \
         any("no current mind_cache_check.txt" in str(w.message) for w in wl)
     (rp.mind / "mind_cache_check.txt").write_text(f"INFO  file  sha256 {digest}\nResult: FAIL\n")
-    current_fail = raises(lambda: D.load_dataset(**P, dev_test_states=["36"]), "says FAIL")
+    current_fail = raises(lambda: D.load_dataset(split_path, **P), "says FAIL")
     (rp.mind / "mind_cache_check.txt").write_text(f"INFO  file  sha256 {digest}\nResult: PASS\n")
     with warnings.catch_warnings(record=True) as wl2:
         warnings.simplefilter("always")
-        D.load_dataset(**P, dev_test_states=["36"], hash_inputs=False)
+        D.load_dataset(split_path, **P, hash_inputs=False)
     ok("L14 a report for another cache file is ignored with a warning; one for this file "
        "applies (FAIL refuses, PASS loads quietly)",
        stale_ok is not None and stale_warned and current_fail
        and stale_ok.info["cache_reports"]["mind_cache_check.txt"] == "STALE" and not wl2,
        [str(w.message) for w in wl2])
 
-    ok("L12 giving more or fewer than one split source is refused",
-       raises(lambda: D.load_dataset(**P), "exactly one")
-       and raises(lambda: D.load_dataset(**PL, split_file=tmp / "split.parquet",
-                                         dev_test_states=["36"]), "exactly one")
-       and raises(lambda: D.load_dataset(**P, test_states_file=tmp / "lock.json",
-                                         dev_test_states=["36"]), "exactly one"))
-
-    (tmp / "lock.json").write_text(json.dumps({"locked": True, "test_states": ["36", "13"],
-                                               "seed": 11, "tracts_sha256": "0" * 64}))
-    with warnings.catch_warnings(record=True) as wl:
-        warnings.simplefilter("always")
-        dl = D.load_dataset(**P, test_states_file=tmp / "lock.json")
-    tl = dl.tracts
-    (tmp / "notlock.json").write_text(json.dumps({"test_states": ["36"]}))
-    ok("L15 a locked test-state file: those states are 'test', folds by U3's rule, labeled "
-       "LOCKED_STATES; a lock from another tract-file build warns; a non-lock file is refused",
-       set(tl.loc[tl["role"] == "test", "state_fips"]) == {"36", "13"}
-       and (tl.loc[tl["role"] == "train", "cv_fold"] >= 0).all()
-       and tl["cv_fold"].equals(ds.tracts["cv_fold"])
-       and dl.info["split"]["source"] == "LOCKED_STATES" and dl.info["split"]["lock_seed"] == 11
-       and any("different build" in str(w.message) for w in wl)
-       and raises(lambda: D.load_dataset(**P, test_states_file=tmp / "notlock.json"),
-                  "isn't a lock file"), [str(w.message) for w in wl])
     ok("L13 provenance: settings ID from BUILD_INFO, input hashes, split description",
        ds.info["settings_id"] == "abc123 (acs_slice.py def)"
        and set(ds.info["sha256"]) == {"tracts", "variables", "cache"}
-       and ds.info["split"]["test_states"] == ["13", "36"])
+       and ds.info["split"]["source"] == "file")
     return rp
 
 
@@ -535,19 +469,20 @@ def runner_tests(tmp: Path, rp: Repo):
     code.mkdir(parents=True)
     for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py"):
         shutil.copy(HERE / f, code / f)
+    split_path = write_split(rp, rp.root / "split.parquet")
 
     def run(*argv):
-        r = subprocess.run([sys.executable, "run_ridge_baseline.py", *map(str, argv)], cwd=code,
-                           capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "run_ridge_baseline.py", "--split-file", str(split_path),
+                           *map(str, argv)], cwd=code, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
     runs = rp.root / "data" / "runs"
-    rc, log = run("--dev-test-states", "36,13", "--dry-run")
+    rc, log = run("--dry-run")
     ok("E1 --dry-run prints the plan and an estimate and writes nothing",
        rc == 0 and "estimated CV time" in log and "Dry run: nothing written" in log
        and not runs.exists(), log)
 
-    rc, log = run("--dev-test-states", "36,13", "--widths", "64,128,256", "--gammas", "1,10")
+    rc, log = run("--widths", "64,128,256", "--gammas", "1,10")
     arts = sorted(runs.glob("*/artifacts")) if runs.exists() else []
     good = rc == 0 and len(arts) == 1
     if good:
@@ -558,29 +493,20 @@ def runner_tests(tmp: Path, rp: Repo):
         sel = R.select(sc["SSE"], sc["SST"])
         recomputed = [R.weighted_mean(sel["r2_heldout_fold"][c], sc["weights"])
                       for c in range(len(sc["configs"]))]
-        good = (("-ridge-dev-state-" in a.parent.name) and info["data"]["split"]["source"] == "DEV"
-                and "DEV SPLIT" in (a / "report.txt").read_text()
+        good = (("-ridge-split-" in a.parent.name) and info["data"]["split"]["source"] == "file"
+                and f"Split file: {split_path}" in (a / "report.txt").read_text()
                 and [tuple(x) for x in sc["configs"]] == [(64, 1), (128, 1), (256, 1), (256, 10)]
                 and np.allclose(summ["r2_heldout_fold_selection"], recomputed)
                 and {"se_jackknife", "r2_mean_of_per_fold_r2"} <= set(summ.columns)
                 and info["data"]["settings_id"].startswith("abc123")
                 and len(pd.read_csv(a / "per_target.csv")) == 5)
-    ok("E2 a dev run writes labeled artifacts whose tables recompute from scores.npz", good, log)
+    ok("E2 a run writes labeled artifacts whose tables recompute from scores.npz", good, log)
 
-    rc, log = run("--dev-test-states", "36,13", "--widths", "256", "--gammas", "1", "--cv", "random")
+    rc, log = run("--widths", "256", "--gammas", "1", "--cv", "random")
     ok("E3 --cv random runs over the same training pool",
-       rc == 0 and len(list(runs.glob("*-ridge-dev-random-*"))) == 1, log)
+       rc == 0 and len(list(runs.glob("*-ridge-random-*"))) == 1, log)
 
-    lock = rp.root / "lock.json"
-    lock.write_text(json.dumps({"locked": True, "test_states": ["36", "13"], "seed": 3}))
-    rc, log = run("--test-states-file", lock, "--widths", "256")
-    locked_runs = list(runs.glob("*-ridge-locked-state-*"))
-    ok("E5 a run on locked test states is labeled 'locked', and its report says so",
-       rc == 0 and len(locked_runs) == 1
-       and "Locked test states ['13', '36']" in (locked_runs[0] / "artifacts" / "report.txt").read_text(),
-       log)
-
-    rc, log = run("--dev-test-states", "36,13", "--widths", "100")
+    rc, log = run("--widths", "100")
     ok("E4 a width that isn't a MIND width stops the run", rc != 0 and "nested widths" in log, log)
 
 

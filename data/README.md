@@ -17,8 +17,8 @@ The data folder is organized into the following subfolders:
   - `selection/` - U1 headline-variable selection output (`select_variables.py`'s default `--out-dir`)
   - `mind_embeddings/` - cached MIND output: one embedding per tract (`build_mind_cache.py`)
   - `mind_embeddings_dryrun/` - test output of `build_mind_cache.py --limit`/`--dry-run`; not for training
-  - `splits/` - train/valid/test split assignment: `test_states.json` from
-    `pick_test_states.py`; the full split files from `build_splits.py` (PR #26)
+  - `splits/` - train/valid/test split assignment: held-out PUMAs, buffer and
+    PUMA-grouped CV folds from `build_splits.py` (issue #34)
 - `scratch/` - local test output (e.g. `acs_slice.py` run on its own); not part of the
   pipeline and not uploaded to S3
 - `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root [`README.md`](../README.md))
@@ -43,7 +43,7 @@ All scripts live in `src/data_retrieval/`. Run them in this order:
 | 3 | `build_mind_cache.py` | `processed/ACS/tract_points.csv`, `processed/ACS/acs_tracts_filtered.parquet` (coverage check), `mind_weights/` (downloaded if missing) | `processed/mind_embeddings/mind_cache.npz` (GEOID, embedding, coordinates, manifest), `mind_cache_manifest.json`, `mind_cache_check.txt`, `mind_cache_report.txt`; with `--spot-check`, only `mind_cache_spotcheck.txt` |
 | 4 *(optional)* | `check_cb_tracts.py` | `processed/ACS/acs_tracts_all.parquet`, `raw/ref/cb_2024_us_tract_500k.zip` (download manually first) | nothing — prints a validation report only |
 | 5 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `processed/ACS/variables.csv` | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
-| — *(once, before any results)* | `pick_test_states.py --lock --seed <seed>` | `processed/ACS/acs_tracts_filtered.parquet` | `processed/splits/test_states.json` (the locked test states; never overwritten) |
+| 6 | `build_splits.py` | `processed/ACS/acs_tracts_filtered.parquet`, `acs_tracts_all.parquet` | `processed/splits/splits.parquet`, `split_report.txt` (held-out PUMAs + buffer, PUMA-grouped CV folds; issue #34) |
 | — *(validation, also run by step 3)* | `check_mind_cache.py` | `processed/mind_embeddings/mind_cache.npz`, `processed/ACS/tract_points.csv`, `acs_tracts_filtered.parquet` | `processed/mind_embeddings/mind_cache_check.txt` |
 | — *(lookup helper, not part of the build)* | `tract_geo.py` | `processed/ACS/acs_tracts_all.parquet`, `variables.csv`, `raw/ref/cb_2024_us_tract_500k.zip` | nothing — prints answers to `--summary` / `--point` / `--geoid` queries |
 

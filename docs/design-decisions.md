@@ -1,0 +1,263 @@
+# Design decisions
+
+Migrated from the Overleaf `notes/design_choices.tex` doc. Decision IDs (D1-D11) match
+the numbering used there and in commit/PR references. Still-open decisions are tracked
+as GitHub issues (see "Unaddressed decisions" references below), not in this file.
+
+**Global rule.** Every model and design choice below uses only training tracts
+(outside the held-out PUMAs and their buffers, see U4), validation folds (PUMA-grouped
+cross-validation, see U3) and training-family targets. The held-out PUMAs and the
+held-out variable family are used once, at the end. Variable selection (U1) is the one
+step that uses every family, and it uses only data properties on training tracts, never
+model results. These rules are fixed before any experiment is run. Decisions not yet
+made are tracked as GitHub issues (U1-U6).
+
+## Summary
+
+| Decision | Choice |
+|---|---|
+| D1 Prefix ladder | Train $m \in \{1,2,4,\ldots,128\}$, uniform $w_m$; probe every $m$ |
+| D2 Output width | $D = 128$ |
+| D3 Predict-then-compress | Include as a baseline |
+| D4 MIND reconstruction | Pre-registered ablation (stretch goal) |
+| D5 Input width | Sweep $\{64,\ldots,3072\}$ as a core experiment |
+| D6 Input selection | 1-SE rule within two families, on PUMA-grouped validation |
+| D7 Input regularization | Chunk rescaling by $\gamma^{-j/2}$ + AdamW; $\gamma$ sweep always run |
+| D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$ |
+| D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test) |
+| D10 Point per tract | 2020 population-weighted centroid; switch only on evidence |
+| D11 Staging | Time one run; tune sequentially on one rotation |
+| D12 Loss weighting | Uniform across targets; uncertainty weighting deferred |
+
+## A. Output embedding
+
+### D1. Prefix ladder (sizes $m$ supervised by the Matryoshka loss)
+
+- **Options:** $\{64,\ldots,2048\}$ (method section); $\{32,\ldots,2048\}$ (problem
+  description); geometric from 1: $\{1,2,4,8,16,32,64,128\}$.
+- **Chosen:** train heads at $\{1,2,4,8,16,32,64,128\}$ with uniform weights $w_m = 1$;
+  fit ridge probes at *every* $m$ from 1 to 128.
+- **Why:** RQ1 and the dims-to-90% analysis need resolution at small $m$. Dense
+  evaluation gives dims-to-90% more than 8 possible values for the Moran's I
+  correlation. Uniform weights are the Matryoshka default; in the idealized limit
+  weights do not matter, because the top-$m$ principal subspaces are nested and every
+  prefix reaches its optimum at once.
+- **Revisit if:** the 128-prefix trails the fixed-size 128 model by more than the error
+  bars on validation -> down-weight the 1-4-d heads.
+- **Note:** the 1-d prefix will approximate the first principal component of the
+  predicted targets (likely an urban-rural axis); interpret it from data.
+
+### D2. Output embedding width $D$
+
+- **Options:** 2048 (current); $D = V$ (number of training targets); 256; 128; 64.
+- **Chosen:** $D = 128$.
+- **Why:** a linear head $W_m z_{1:m}$ to $V$ targets has rank $\le V$, so prefixes
+  beyond $V$ are unconstrained by the loss. This rules out 2048 and anything above $V$.
+  The national build has $V = 389$ targets, and under the current family assignments at
+  least 181 remain in any family rotation, so 128 is below $V$ everywhere. 64 risks
+  cutting real signal before we have measured anything. 128 is also above the likely
+  predictable rank (ACS variables are highly collinear).
+- **Revisit if:** the predict-then-compress validation curve (D3) is still rising at
+  $m = 128$ -> raise $D$, but not above the smallest per-rotation target count (181
+  under the current families), since prefixes beyond $V$ are unconstrained. Not
+  raw-target PCA at 99% variance (inflated by sampling noise); not reduced-rank
+  regression (linear rank only).
+
+### D3. Predict-then-compress baseline
+
+- **Options:** include; skip.
+- **Chosen:** include. Train the full-information MLP (MIND -> all targets, no
+  bottleneck), fit PCA to its training-tract predictions in the same standardized,
+  weighted target space as the loss (weighting pending U2), project to $m$ dims, and
+  probe it exactly like $z_{1:m}$.
+- **Why:** isolates whether nesting adds anything beyond nonlinear regression. Nearly
+  free: the full-information MLP is needed anyway as the upper reference.
+- **Expectation:** a near-tie. In the idealized limit the nested optimum is the ordered
+  principal components of the predictions (Rippel et al., 2014; reduced-rank regression
+  is the linear case). Our contribution rests on the analyses (RQ1-3), not on Matryoshka
+  beating this baseline.
+
+### D4. MIND-reconstruction term
+
+- **Options:**
+  - census-only ($\lambda = 0$)
+  - census + reconstruction from the start
+  - add it if held-out-family transfer is weak -- *rejected*: tunes on the test
+    variables
+  - add it if tables held out inside the training families transfer poorly --
+    *rejected*: within-family transfer is too easy, so it would rarely fire
+  - pre-registered ablation reporting both variants
+- **Chosen:** pre-registered ablation (stretch goal). Report $\lambda = 0$ and
+  $\lambda > 0$, both at the same $D$ (D2), so only one factor differs.
+- **$\lambda$ rule:** the largest $\lambda$ on a log grid whose validation score (D6
+  metric) is within 1 SE of $\lambda = 0$. If no $\lambda > 0$ qualifies, report that as
+  a result; do not enlarge $D$ after seeing it.
+- **Why:** choosing $\lambda$ uses no transfer information, and holding census
+  performance fixed attributes any change in transfer to reconstruction.
+
+## B. MIND input and baselines
+
+### D5. Role of the MIND input width
+
+- **Options:** full 3072 only; a fixed truncation chosen in advance; sweep.
+- **Chosen:** sweep MIND's nested widths $\{64, 128, 256, 512, 1024, 2048, 3072\}$ as a
+  core experiment; never below 64.
+- **Why:** in MIND's socioeconomic results (MIND paper), full MIND beats the 128-d
+  prefix at 2-degree blocks ($R^2$ 0.379 vs. 0.347) but loses at 10-degree blocks (0.133
+  vs. 0.173). PUMA holdouts likely fall in between, and buffered tracts behave like
+  random folds, so the best width cannot be predicted. MIND degrades below 64 dims.
+  Cheap: cache MIND once, then truncate.
+
+### D6. Selecting the input configuration
+
+- **Options:** pick on held-out PUMAs (*rejected*: leakage); best validation score;
+  1-SE rule.
+- **Chosen:** two families, not crossed (as in the MIND paper), 11 configurations in
+  total:
+  - truncation: 7 widths at $\gamma = 1$ -> smallest width within 1 SE of the family's
+    best
+  - penalty: $\gamma \in \{3, 10, 100, 1000\}$ at full width -> largest $\gamma$ within
+    1 SE of the family's best
+  - between the two winners, take the higher validation score
+- **Metric:** area under the $R^2$-vs-$\log m$ curve over the ladder, averaged over all
+  training targets with the same weights as the loss (U2), on the PUMA-grouped
+  validation folds (U3).
+- **Why:** among near-ties, prefer the smoother input (MIND: smoother representations
+  generalize better across geographic gaps). One number per configuration; it is the
+  proposal's area-under-the-curve metric; not tied to the headline set.
+
+### D7. Regularizing the MLP's use of later MIND chunks
+
+- **Options:**
+  - none, or truncation only
+  - per-chunk L2 term in the loss -- *rejected*: Adam's normalization distorts the
+    relative scaling between chunks (Loshchilov & Hutter, 2019)
+  - per-chunk AdamW weight-decay groups -- works, but needs a split first layer
+  - input rescaling + AdamW
+  - penalize only if truncation beats the full input -- *rejected*: at 2-degree blocks
+    MIND's chunked penalty (0.397) beat both full (0.379) and truncated (0.347)
+- **Chosen:** after standardization, multiply chunk $j$ ($j = 0,\ldots,6$) by
+  $\gamma^{-j/2}$; train with AdamW (one uniform decoupled weight decay); always run the
+  $\gamma$ sweep (D6); tune $\gamma$ separately for ridge and for the MLP.
+- **Why:** for ridge this is exactly MIND's chunked penalty
+  ($\alpha \gamma^{j} \|w_j\|^2$), so the baseline and our model share one preprocessing
+  step; for the MLP it is an approximation (downscaled chunks learn more slowly and
+  contribute less). One line of code. MIND itself trained with AdamW, so we switch the
+  proposal's Adam to AdamW.
+- **Implementation:** no input normalization layer after rescaling (BatchNorm, or
+  LayerNorm's learnable gain, can undo it).
+
+### D8. Baselines from the MIND paper
+
+- **Chunked-penalty ridge on MIND:** the paper's grid, $\gamma \in \{1, 3, 10, 100,
+  1000\}$ and $\alpha$ from $10^{-4}$ to $10^{6}$ in half-decade steps; features
+  standardized with training statistics; unpenalized intercept (`fit_ridge_cp`).
+- **Coordinate IDW, options:** fixed $k = 50$ (MIND paper); tune $k$.
+- **Chosen:** tune $k$ per split with the same validation protocol; inverse great-circle
+  distance, power 1.
+- **Why:** a fixed $k$ can only weaken the baseline in expectation, which would flatter
+  our model; the best $k$ differs by split (random vs. PUMA blocks); tuning costs
+  seconds. Use $k = 50$ only on CoordBench tasks run through geo-eval-harness, where
+  CoordBench now lives.
+- **Note:** CoordBench's CDC PLACES targets sit at ZCTA centroids (not tracts), and its
+  USAVars income is ACS-derived (circular). PLACES is the less circular downstream test.
+
+## C. Success criterion
+
+### D9. Success criterion (iv): geographic generalization
+
+- **Options:**
+  - keep "held-out-PUMA $R^2$ close to in-distribution $R^2$" -- *rejected*: likely
+    unreachable (every method drops sharply under MIND's regional holdouts) and depends
+    on how leaky the in-distribution split is
+  - "smaller drop *and* higher held-out $R^2$" -- *rejected*: fails a model that is much
+    better in-distribution and slightly better held-out
+  - beat the size-free baselines on held-out PUMAs
+- **Chosen:** on the held-out PUMAs, our model at its best size (chosen on validation)
+  beats chunked-penalty ridge on full MIND and tuned IDW on the primary metric: mean
+  $R^2$ over each rotation's training-family headline variables, averaged over the
+  three family rotations (held-out-family results belong to the variable-transfer
+  analysis). "Beats" requires both:
+  - a paired spatial-block bootstrap: resample PUMA blocks, recompute both models'
+    metric on each resample, and the 95% interval of the difference excludes zero
+  - the same metric, computed by Census region over the held-out PUMAs, favors our
+    model in >= 3 of the 4 regions
+- **Why:** the block bootstrap alone misses the uncertainty of which PUMAs were held
+  out. Equal-size comparisons (reduced-rank regression and census PCA, with MIND
+  prefixes as a sanity check) belong to criterion (i), defined in U6.
+- **Reported, not required:** the generalization gap; $R^2$ vs. distance to the nearest
+  training tract; the full-information MLP and predict-then-compress (fine only if we do
+  not claim the nested objective beats alternatives); out-of-fold held-out-PUMA results
+  from PUMA-grouped CV (supplementary, slightly optimistic because also used for
+  tuning).
+
+## D. Representative points
+
+### D10. Which point represents a tract
+
+- **Options:** geometric centroid; TIGER internal point; 2020 population-weighted
+  centroid (Census Centers of Population); population-weighted average of MIND over
+  2020 blocks; multiple population-weighted points as separate training examples.
+- **Chosen:** the population-weighted centroid.
+- **Why:** centroids and internal points ignore where people live (a large rural
+  tract's centroid can sit in forest). The population-weighted centroid is one file and
+  matches single-point queries at inference. Block averaging gives smoother inputs than
+  any single point, a train/query mismatch (acceptable only if queries are areas).
+  Multiple points as examples avoids the mismatch but needs block-level data, so we
+  adopt it only on evidence.
+- **Diagnostic:** flag centroids outside their own tract polygon (crescent-shaped
+  tracts) and snap them to the nearest interior point.
+- **Switch gate (threshold fixed in advance):** for a sample of urban and rural tracts,
+  embed ~20 uniform points per tract with full 3072-d MIND. If (mean within-tract
+  spread) / (embedding distance to adjacent tracts) > 0.5, pilot multiple points in 2-3
+  states; adopt only if validation ridge $R^2$ improves beyond the error bars. If
+  adopted, score a tract by population-weighting its per-point predictions.
+- **Note:** Connecticut's 2020-coded Centers of Population are remapped to the ACS's
+  2022 codes through the crosswalk (data inventory A4); done in the national build.
+
+## E. Experiments
+
+### D11. Experiment staging
+
+- **Options:** full factorial (7 widths x 3 rotations x 5 folds x 3 seeds ~= 315
+  main-model runs, more with fixed-size baselines and tuning); staged, sequential
+  tuning.
+- **Chosen:**
+  1. Time one run first.
+  2. Tune sequentially on one family rotation (named with the family assignments), one
+     seed, the 5 PUMA-grouped folds (U3): learning rate at full width and $\gamma = 1$
+     (3 values, 15 runs) -> the 11 input configurations (55 runs) -> $\lambda$ for D4
+     (~4 values, 20 runs). About 90 runs, ~3 h at an estimated 2 min per run.
+  3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
+     $m \in \{4, 16, 64, 128\}$.
+  4. Seeds (3) only on final models; final runs on all 3 rotations for both D4 variants.
+     Bootstrap error bars need no retraining.
+- **Why:** avoids a combinatorial grid and keeps iteration fast. Risk: a configuration
+  chosen on one rotation may not be best on the others; if time allows, check two
+  configurations on a second rotation.
+
+**Open empirical checks** (settled by measurement, not argument): time per run (D11);
+where census signal saturates (D2); the grid-check result (D10).
+
+## F. Loss weighting
+
+### D12. Loss weighting across targets and by uncertainty (U2)
+
+- **Options (a, across targets):** none/uniform (389 targets equal, largest tables
+  dominate); equal weight per table; equal weight per family.
+- **Chosen (a):** uniform. Every target counts equally; already supported in code
+  (`data.py`'s `target_weights(scheme="uniform")`), no changes needed.
+- **Why:** simpler to implement and reason about than per-table weighting, given the
+  team's broader move toward faster iteration over additional methodological
+  precision at this stage.
+- **Consequence to track:** the largest tables (C24010, B27010, B01001 -- about 38% of
+  targets combined) dominate the pooled R^2 more than a per-table scheme would have
+  allowed. Revisit if family/table-level results look skewed by this.
+- **Options (b, by uncertainty):** none; inverse-variance per tract+target with a
+  variance floor; per-target weights from reliability.
+- **Chosen (b):** none for now, deferred (not a new relaxation -- this was always the
+  proposed default; see the original U2 issue). Not a blocker for preliminary results.
+  There is also no code path for the alternatives yet: `ridge_cp.py` is a standard
+  sums-of-squares ridge fit with no per-observation SE weighting built in.
+- **Revisit if:** inverse-variance weighting is wanted as a later ablation, per the
+  original proposal.

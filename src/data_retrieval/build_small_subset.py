@@ -1,54 +1,35 @@
 #!/usr/bin/env python3
 """
-build_small_subset.py -- subsets the full data/processed/ tree down to a small,
-fast dataset, mirroring the same file layout under data/processed-small/.
+build_small_subset.py -- subsets data/processed/ into a small, fast mirror under
+data/processed-small/, for end-to-end smoke testing without full-scale runs.
 
-This does NOT re-run the pipeline (no Census API calls, no re-embedding) -- it just
-filters rows out of the already-built full files, so it's fast (seconds, not the
-~30-90 min of a full acs_national.py run or the ~2 min MIND cache build). The point
-is a small, consistent dataset every script can point at for end-to-end smoke
-testing (build a tiny set of splits, embed a tiny MIND cache, train a toy model)
-without waiting on full-scale runs each time.
+Filters rows out of the already-built full files (no Census API calls, no
+re-embedding), so it's fast: seconds, not the ~30-90 min full acs_national.py run
+or the ~2 min MIND cache build.
 
-Three subsetting modes:
-  - Default (neither flag given): a random 5% of all tracts, across ALL states.
-    Every state/region stays represented (just sparser), which matters for
-    build_splits.py's state-grouped CV folds and test-state selection -- picking
-    whole states instead would leave too few training states for --n-folds (5 by
-    default), silently producing empty folds.
-  - `--states` alone: every tract in those states, no sampling. Use this if you
-    specifically want to test with only those states present (e.g. to exercise
-    acs_slice.py-style per-state logic). build_splits.py may need a smaller
-    --n-folds in this mode if you pick fewer states than folds.
-  - `--states` + `--frac`: a random `--frac` of tracts, but only within those
-    states -- e.g. a tiny slice of just CA and TX.
+Three modes:
+  - Default (no flags): a random 5% of all tracts, across ALL states -- every
+    state/region stays represented, which matters for build_splits.py's
+    region-balanced CV folds.
+  - `--states` alone: every tract in those states, no sampling.
+  - `--states` + `--frac`: a random `--frac` of tracts within those states.
 
-Every other script already takes its input paths as CLI flags, so "choosing" small
-vs. full is just pointing those flags at data/processed-small/ instead of
-data/processed/ -- e.g.:
+Any other script's input paths are CLI flags, so "choosing" small vs. full is just
+pointing those flags at data/processed-small/ instead of data/processed/, e.g.:
 
     python build_mind_cache.py --points-csv data/processed-small/ACS/tract_points.csv \\
         --out-dir data/processed-small/mind_embeddings
-    python build_splits.py --filtered-parquet data/processed-small/ACS/acs_tracts_filtered.parquet \\
-        --all-parquet data/processed-small/ACS/acs_tracts_all.parquet \\
-        --out-dir data/processed-small/splits
-    python select_variables.py --only-states <small states> ...
 
 Usage:
-    # 5% of all tracts, across all states (default), fixed seed
-    python build_small_subset.py
-
-    # explicit whole states instead
-    python build_small_subset.py --states 06,25,56
+    python build_small_subset.py                    # 5% of all tracts (default)
+    python build_small_subset.py --states 06,25,56   # whole states instead
 
 Output (in --out-dir, default data/processed-small/):
-    ACS/acs_tracts_all.parquet, acs_tracts_filtered.parquet, tract_points.csv
-        -- same columns as the full files, rows filtered to the chosen tracts/states
-    ACS/variables.csv -- copied unchanged (not tract-level, nothing to subset)
-    mind_embeddings/mind_cache.npz -- same two arrays (geoid, embedding), filtered
-        to the small GEOID set; skipped with a warning if the full cache isn't
-        built locally yet
-    SUBSET_INFO.txt -- mode, how many tracts/states, and the seed used
+    ACS/acs_tracts_all.parquet, acs_tracts_filtered.parquet, tract_points.csv,
+        variables.csv (copied unchanged) -- same schema as the full files
+    mind_embeddings/mind_cache.npz -- filtered to the small GEOID set; skipped
+        with a warning if the full cache isn't built locally
+    SUBSET_INFO.txt -- mode, tract/state counts, and seed used
 """
 from __future__ import annotations
 
