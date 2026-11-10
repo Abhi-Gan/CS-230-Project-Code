@@ -20,3 +20,60 @@ Claude Code should automatically track AI usage for us to disclose here:
   and `data/README.md` (cross-reference links, removing redundant sections,
   clarifying stop-vs-terminate and tmux detach/reattach behavior).
 
+## 2026-11-08 — Claude Code (Sonnet 5), Abhi
+
+- Overleaf/GitHub documentation strategy: migrated the Overleaf notes doc
+  (design decisions D1-D11, data inventory A-F) into `docs/design-decisions.md`
+  and `docs/data-inventory.md`; converted the still-open decisions (U1-U6) and
+  unowned work items into GitHub issues with `decision`/`implementation`/
+  `analysis`/`optional`/`writing`/`infra` labels, blocking/sub-issue
+  relationships, and milestone assignments (11/10 vs. 12/4); added issue
+  links back into the Overleaf source and removed a table duplicated across
+  two of its files.
+- Wrote `src/data_retrieval/build_mind_cache.py` (MIND embedding cache),
+  `build_splits.py` (test states / PUMA-holdout+buffer / state-grouped CV
+  folds, C4), and `build_small_subset.py` (fast-iteration dataset
+  subsetter). Found and fixed a path-convention bug in `build_splits.py`'s
+  nearest-neighbor buffer computation (verified equivalence empirically
+  against the original) and an empty-CV-fold edge case at small sample
+  sizes.
+- Diagnosed and fixed a regression on `main` introduced by a merge with a
+  teammate's concurrent commit, where `build_mind_cache.py`'s documentation
+  was silently dropped; deduplicated script-listing documentation that had
+  drifted out of sync between `data/README.md` and
+  `src/data_retrieval/README.md` into a single source of truth.
+- Reviewed a teammate's addition of `check_mind_cache.py`, an extended
+  `build_mind_cache.py`, and a new `src/modeling/` chunked-penalty ridge
+  baseline (`data.py`, `ridge_cp.py`, `run_ridge_baseline.py`); found and
+  fixed a real schema mismatch between `build_splits.py`'s output and
+  `data.py`'s loader (`cv_fold` indexing and the non-train sentinel value),
+  picked the better convention on the merits, and fixed it at the source
+  rather than translating on read (PR #33).
+- Added `.github/PULL_REQUEST_TEMPLATE.md`.
+
+## 2026-11-09 — Claude Code (Sonnet 5), Abhi
+
+- Issue #34 (PUMA-split rearchitecture): rewrote `build_splits.py` to drop the
+  locked-test-state tier entirely and generalize CV fold assignment from
+  state-grouping to PUMA-grouping; rewrote `data.py` to a single required
+  split-file argument, deleting `make_dev_split()`, `read_test_states_file()`,
+  `check_split_matches_lock()` and all lock-file plumbing; updated
+  `run_ridge_baseline.py` (`--split-file` required, `--cv state` renamed to
+  `--cv split`); deleted `pick_test_states.py`/`test_pick_test_states.py`
+  (team decision to abandon locked-state holdout) and rewrote
+  `test_modeling.py` against the new APIs (36/36 passing), catching a real
+  default-mismatch bug (`data.py`'s target-weighting scheme defaulted to
+  "uniform" instead of "table") along the way.
+- Follow-up cleanup: removed `build_splits.py`'s now-unused `--fold-group
+  state_fips` escape hatch and its CA/TX same-fold carve-out (no caller, no
+  test coverage, no longer-needed comparison run) after confirming nothing
+  in the codebase invoked it; tightened `build_small_subset.py`'s docstring,
+  removing a stale reference to the deleted test-state-selection design.
+- Updated `docs/design-decisions.md`'s "Global rule" and D9 (success
+  criterion) to describe PUMA-based holdout instead of locked test states;
+  replaced D9's "favors our model in >=4 of 5 test states" robustness check
+  with a Census-region analogue (>=3 of 4 regions), since PUMA holdout has
+  no per-state unit to check region-by-region robustness against.
+- Regenerated `data/processed-small/splits/` and `data/processed/splits/`
+  with the rewritten `build_splits.py`.
+
