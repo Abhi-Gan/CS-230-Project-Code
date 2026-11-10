@@ -1,0 +1,177 @@
+U4 buffer k from the residual correlogram (issue #28) -- results, 2026-11-09
+===========================================================================
+
+Result: k = 8 (cutoff 0.1). Rebuild the split with build_splits.py --buffer-k 8.
+
+Rule (Overleaf notes, U4): out-of-fold residuals of chunked-penalty ridge on MIND (D8)
+from 5-fold CV over random training tracts, averaged over training targets with the U2
+weights; k = the smallest neighbor rank at which neighbors' residual correlation falls
+below 0.1. Neighbor rank j = the j-th nearest tract out of all 83,763 tracts, the same
+neighbors build_splits.py's buffer drops. Code: src/modeling/buffer_correlogram.py.
+
+Setup: locked test states 08, 21, 26, 34, 40; 73,737 training-pool tracts; 389 targets,
+table (U2) weights; 5 random folds, seed 0; ranks 1..200.
+
+Two runs:
+  Run 1  --widths 3072                   width 3072, gamma 1      weighted pooled R^2 0.2791
+  Run 2  --gammas 3,10,100,1000          best: width 3072, gamma 3  weighted pooled R^2 0.2787
+  Gamma 1 scores highest of the five full-width configurations, so Run 1 is the chosen
+  model. Narrower widths (64-2048) were not run; they are unlikely to win on random folds.
+
+k by cutoff (identical in both runs):
+  cutoff 0.20   k = 3    median distance 2.32 km
+  cutoff 0.10   k = 8    median distance 3.91 km   <- the rule
+  cutoff 0.05   k = 15   median distance 5.68 km
+  The curve falls smoothly and never rises back above a cutoff after crossing it.
+
+Takeaways for the write-up:
+  - k is robust to the ridge configuration: the two curves agree to about 0.001 at every rank.
+  - k is sensitive to the cutoff: each halving of the cutoff roughly doubles k.
+  - Demographics decays slowest (alone it would cross 0.1 at rank 10); economic fastest (rank 6).
+  - The rank that first falls below the cutoff is itself buffered (the rule read literally),
+    one rank more conservative than the minimal buffer.
+
+Full artifacts (correlogram.csv per rank, correlogram.npz per target, oof_residuals.npz,
+run_info.json) are in data/runs/<run id>/artifacts/ (not in Git).
+
+
+==============================================================================
+Run 1 report.txt (data/runs/20261110-020728-buffer-k-locked-23b2b2/artifacts)
+==============================================================================
+Buffer k from the residual correlogram (U4): 20261110-020728-buffer-k-locked-23b2b2
+Locked test states ['08', '21', '26', '34', '40']
+Ridge (D8) on MIND, 5 random folds (seed 0) over 73,737 training-pool tracts; configuration width 3072, gamma 1 (highest of 1, weighted pooled R^2 0.2791); alpha per fold and target chosen on the other folds
+Residual correlation with the j-th nearest tract (of all 83,763), 389 targets, table (U2) weights
+
+Cutoff 0.1: k = 8 (rho at rank 8: 0.094; median distance 3.91 km; largest rho beyond it: 0.085)
+Cutoff 0.05: k = 15 (rho at rank 15: 0.045; median distance 5.68 km; largest rho beyond it: 0.043)
+Cutoff 0.2: k = 3 (rho at rank 3: 0.178; median distance 2.32 km; largest rho beyond it: 0.153)
+  (the rank that first falls below the cutoff is itself buffered, so the nearest training tract left is at rank k + 1 or beyond)
+
+rank  rho    median km  in pool  demographi    economic     housing  housing_co
+   1  0.241       1.48     0.99       0.240       0.189       0.284       0.236
+   2  0.206       1.92     0.99       0.211       0.166       0.234       0.204
+   3  0.178       2.32     0.99       0.188       0.145       0.197       0.179
+   4  0.153       2.68     0.99       0.163       0.126       0.167       0.153
+   5  0.134       3.02     0.99       0.150       0.107       0.141       0.138
+   6  0.118       3.34     0.99       0.137       0.098       0.121       0.121
+   7  0.105       3.64     0.99       0.123       0.087       0.107       0.108
+   8  0.094       3.91     0.99       0.112       0.077       0.094       0.096
+   9  0.085       4.19     0.99       0.104       0.069       0.082       0.089
+  10  0.076       4.47     0.99       0.096       0.062       0.072       0.080
+  11  0.068       4.72     0.99       0.091       0.056       0.061       0.068
+  12  0.063       4.97     0.99       0.082       0.052       0.057       0.068
+  13  0.055       5.21     0.99       0.074       0.046       0.047       0.061
+  14  0.051       5.45     0.99       0.070       0.041       0.043       0.055
+  15  0.045       5.68     0.99       0.064       0.036       0.038       0.050
+  16  0.043       5.91     0.99       0.062       0.035       0.036       0.047
+  17  0.038       6.13     0.99       0.055       0.029       0.031       0.043
+  18  0.035       6.35     0.99       0.052       0.029       0.028       0.037
+  19  0.032       6.57     0.99       0.049       0.026       0.023       0.036
+  20  0.029       6.79     0.99       0.046       0.023       0.021       0.030
+  21  0.023       7.01     0.99       0.042       0.019       0.014       0.027
+  22  0.024       7.22     0.99       0.041       0.020       0.016       0.023
+  23  0.020       7.43     0.99       0.039       0.017       0.010       0.021
+  24  0.019       7.64     0.99       0.035       0.015       0.009       0.020
+  25  0.015       7.85     0.99       0.032       0.011       0.007       0.015
+  26  0.015       8.03     0.99       0.031       0.011       0.007       0.015
+  27  0.013       8.23     0.99       0.028       0.010       0.005       0.016
+  28  0.012       8.42     0.99       0.029       0.010       0.004       0.011
+  29  0.012       8.63     0.99       0.025       0.010       0.004       0.014
+  30  0.007       8.81     0.99       0.022       0.006      -0.002       0.011
+  40  -0.002      10.64     0.98       0.010      -0.003      -0.008      -0.001
+  50  -0.005      12.36     0.98       0.003      -0.006      -0.009      -0.008
+  75  -0.007      16.31     0.98      -0.003      -0.007      -0.008      -0.008
+ 100  -0.009      20.07     0.98      -0.007      -0.007      -0.011      -0.012
+ 150  -0.011      26.49     0.98      -0.012      -0.008      -0.011      -0.010
+ 200  -0.007      32.37     0.97      -0.008      -0.005      -0.008      -0.006
+
+Rebuild the split with it (from src/data_retrieval/):
+  python build_splits.py --test-states <locked states> --n-test-states 0 --buffer-k 8
+
+
+==============================================================================
+Run 2 report.txt (data/runs/20261110-024748-buffer-k-locked-96e029/artifacts)
+==============================================================================
+Buffer k from the residual correlogram (U4): 20261110-024748-buffer-k-locked-96e029
+Locked test states ['08', '21', '26', '34', '40']
+Ridge (D8) on MIND, 5 random folds (seed 0) over 73,737 training-pool tracts; configuration width 3072, gamma 3 (highest of 4, weighted pooled R^2 0.2787); alpha per fold and target chosen on the other folds
+Residual correlation with the j-th nearest tract (of all 83,763), 389 targets, table (U2) weights
+
+Cutoff 0.1: k = 8 (rho at rank 8: 0.093; median distance 3.91 km; largest rho beyond it: 0.084)
+Cutoff 0.05: k = 15 (rho at rank 15: 0.045; median distance 5.68 km; largest rho beyond it: 0.043)
+Cutoff 0.2: k = 3 (rho at rank 3: 0.178; median distance 2.32 km; largest rho beyond it: 0.153)
+  (the rank that first falls below the cutoff is itself buffered, so the nearest training tract left is at rank k + 1 or beyond)
+
+rank  rho    median km  in pool  demographi    economic     housing  housing_co
+   1  0.241       1.48     0.99       0.240       0.188       0.283       0.238
+   2  0.206       1.92     0.99       0.211       0.165       0.234       0.206
+   3  0.178       2.32     0.99       0.189       0.144       0.197       0.181
+   4  0.153       2.68     0.99       0.164       0.125       0.166       0.155
+   5  0.133       3.02     0.99       0.150       0.106       0.140       0.140
+   6  0.118       3.34     0.99       0.137       0.096       0.120       0.122
+   7  0.105       3.64     0.99       0.123       0.086       0.106       0.109
+   8  0.093       3.91     0.99       0.112       0.076       0.093       0.097
+   9  0.084       4.19     0.99       0.104       0.067       0.081       0.090
+  10  0.075       4.47     0.99       0.096       0.060       0.071       0.081
+  11  0.067       4.72     0.99       0.091       0.054       0.061       0.069
+  12  0.063       4.97     0.99       0.082       0.051       0.056       0.069
+  13  0.055       5.21     0.99       0.074       0.044       0.047       0.062
+  14  0.050       5.45     0.99       0.070       0.040       0.043       0.056
+  15  0.045       5.68     0.99       0.064       0.035       0.037       0.051
+  16  0.043       5.91     0.99       0.062       0.034       0.035       0.048
+  17  0.037       6.13     0.99       0.055       0.027       0.031       0.043
+  18  0.035       6.35     0.99       0.052       0.028       0.027       0.038
+  19  0.031       6.57     0.99       0.049       0.025       0.022       0.037
+  20  0.028       6.79     0.99       0.046       0.022       0.020       0.031
+  21  0.023       7.01     0.99       0.041       0.018       0.013       0.027
+  22  0.024       7.22     0.99       0.041       0.019       0.016       0.023
+  23  0.020       7.43     0.99       0.039       0.016       0.010       0.022
+  24  0.018       7.64     0.99       0.035       0.014       0.009       0.021
+  25  0.015       7.85     0.99       0.032       0.010       0.007       0.016
+  26  0.014       8.03     0.99       0.031       0.010       0.006       0.015
+  27  0.013       8.23     0.99       0.028       0.009       0.004       0.016
+  28  0.012       8.42     0.99       0.028       0.009       0.004       0.011
+  29  0.012       8.63     0.99       0.025       0.009       0.004       0.014
+  30  0.007       8.81     0.99       0.022       0.005      -0.002       0.011
+  40  -0.002      10.64     0.98       0.010      -0.004      -0.008      -0.001
+  50  -0.005      12.36     0.98       0.003      -0.007      -0.009      -0.008
+  75  -0.006      16.31     0.98      -0.003      -0.007      -0.008      -0.007
+ 100  -0.009      20.07     0.98      -0.007      -0.007      -0.011      -0.012
+ 150  -0.010      26.49     0.98      -0.012      -0.008      -0.011      -0.010
+ 200  -0.007      32.37     0.97      -0.008      -0.005      -0.008      -0.006
+
+Rebuild the split with it (from src/data_retrieval/):
+  python build_splits.py --test-states <locked states> --n-test-states 0 --buffer-k 8
+
+
+
+==============================================================================
+Split rebuilt with --buffer-k 8 (build_splits.py, seed 0, puma_holdout_frac 0.1, 5 folds)
+==============================================================================
+Split build
+seed=0  puma_holdout_frac=0.1  buffer_k=8 (given)  n_folds=5
+
+test states (provided): 08, 21, 26, 34, 40
+
+tracts per split:
+split
+train            61816
+test_state        8971
+held_out_puma     7370
+buffer            4551
+
+training data lost to PUMA holdout + buffer: 11921 of 73737 non-test-state tracts (16.2%)
+
+CV folds (training tracts only):
+                                       n_tracts  n_states
+fold (1-indexed; stored as 0-indexed)                    
+1                                         12388        10
+2                                         12393        10
+3                                         12349         9
+4                                         12390         9
+5                                         12296         6
+
+Checks: data.py's loader accepts it (test states match the lock; no leaks); no train
+tract is among the 8 nearest of any held-out tract (of 58,960 neighbor slots: 48,616
+held-out, 9,659 buffer, 219 test-state, 466 excluded tracts).

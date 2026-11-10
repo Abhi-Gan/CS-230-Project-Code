@@ -584,6 +584,177 @@ def runner_tests(tmp: Path, rp: Repo):
     ok("E4 a width that isn't a MIND width stops the run", rc != 0 and "nested widths" in log, log)
 
 
+def direct_oof(X, Y, rows, folds, config, alpha_index, alphas, edges):
+    """Out-of-fold predictions by a direct solve per fold and target (as direct_r2)."""
+    K = int(folds.max()) + 1
+    w, g = config
+    P = np.full((len(rows), Y.shape[1]), np.nan)
+    for f in range(K):
+        trp, vap = np.flatnonzero(folds != f), np.flatnonzero(folds == f)
+        tr, va = rows[trp], rows[vap]
+        Xt = X[tr].astype(np.float64)
+        mu, sd = Xt.mean(axis=0), Xt.std(axis=0)
+        sd[sd == 0] = 1.0
+        s = scale_vector(w, g, edges)
+        Ztr = (X[tr, :w].astype(np.float64) - mu[:w]) / sd[:w] * s
+        Zva = (X[va, :w].astype(np.float64) - mu[:w]) / sd[:w] * s
+        for v in range(Y.shape[1]):
+            ot, ov = ~np.isnan(Y[tr, v]), ~np.isnan(Y[va, v])
+            if ot.sum() < 2 or alpha_index[f, v] < 0:
+                continue
+            Zt, yt = Ztr[ot], Y[tr, v][ot]
+            zb, yb = Zt.mean(axis=0), yt.mean()
+            Zc = Zt - zb
+            wv = np.linalg.solve(Zc.T @ Zc + alphas[alpha_index[f, v]] * np.eye(w), Zc.T @ (yt - yb))
+            P[vap[ov], v] = yb + (Zva[ov] - zb) @ wv
+    return P
+
+
+def oof_tests():
+    X, Y, pool, folds = synthetic()
+    K = int(folds.max()) + 1
+    rng = np.random.default_rng(5)
+    alpha_index = rng.integers(0, len(R.ALPHAS), size=(K, Y.shape[1]))
+    alpha_index[1, 3] = -1
+    worst, nan_same = 0.0, True
+    for cfg in ((128, 1.0), (256, 10.0)):
+        P = R.oof_predictions(X, Y, pool, folds, cfg, alpha_index, log=lambda *a: None)
+        Q = direct_oof(X, Y, pool, folds, cfg, alpha_index, R.ALPHAS, EDGES_256)
+        nan_same &= bool((np.isnan(P) == np.isnan(Q)).all())
+        m = np.isfinite(Q)
+        worst = max(worst, float(np.max(np.abs(P[m] - Q[m]) / (1 + np.abs(Q[m])))))
+    ok(f"O1 out-of-fold predictions equal a direct solve per fold and target, two configs, "
+       f"mixed alphas (max relative difference {worst:.1e}); NaN exactly where the target is "
+       "missing or alpha is -1", nan_same and worst < 1e-6, worst)
+
+    # the held-out-fold selection's SSE equals the SSE of these predictions
+    cfg = [(256, 1.0)]
+    cv = R.cross_validate(X, Y, pool, folds, cfg, log=lambda *a: None)
+    sel = R.select(cv["sse"], cv["sst"])
+    ai = sel["heldout_alpha_index"][:, 0, :]
+    P = R.oof_predictions(X, Y, pool, folds, cfg[0], ai, log=lambda *a: None)
+    res = Y[pool] - P
+    sse = np.array([[np.nansum(res[folds == f, v] ** 2) for v in range(Y.shape[1])]
+                    for f in range(K)])
+    want = sel["heldout_sse"][:, 0, :]
+    m = np.isfinite(want)
+    ok("O2 the residuals' per-fold SSE equals cross_validate's at the held-out-fold alphas",
+       np.allclose(sse[m], want[m], rtol=1e-6, atol=1e-8), np.max(np.abs(sse[m] - want[m])))
+
+
+def correlogram_tests():
+    import correlogram as CG
+    rng = np.random.default_rng(2)
+    n = 300
+    lat, lon = 30 + rng.uniform(size=n), -90 + rng.uniform(size=n)
+    lat[7], lon[7] = lat[6], lon[6]                       # two tracts share a point
+    lat[11] = np.nan                                      # a tract without a point
+    ids = np.array([f"g{i:04d}" for i in range(n)])
+    q = ids[[0, 6, 7, 50]]
+    nb, km = CG.neighbor_ranks(ids, lat, lon, q, 8)
+    xyz = CG.unit_xyz(np.nan_to_num(lat, nan=0), lon)
+    good = True
+    for r, i in enumerate([0, 6, 7, 50]):
+        dd = np.linalg.norm(xyz - xyz[i], axis=1)
+        dd[i] = np.inf; dd[11] = np.inf
+        want = np.sort(dd)[:8]
+        good &= np.allclose(np.sort(np.linalg.norm(xyz[nb[r]] - xyz[i], axis=1)), want)
+        good &= i not in nb[r] and 11 not in nb[r]
+    good &= 7 in nb[1] and 6 in nb[2]                     # the shared point is rank 1
+    hav = 2 * 6371.0088 * np.arcsin(np.sqrt(
+        np.sin(np.radians(lat[nb[0, 0]] - lat[0]) / 2) ** 2 + np.cos(np.radians(lat[0]))
+        * np.cos(np.radians(lat[nb[0, 0]])) * np.sin(np.radians(lon[nb[0, 0]] - lon[0]) / 2) ** 2))
+    ok("C1 neighbor ranks: the k nearest of all located tracts, self excluded by id (a shared "
+       "point stays a neighbor), tracts without a point skipped; distances in km",
+       good and abs(km[0, 0] - hav) < 1e-6 * max(hav, 1))
+
+    res = rng.standard_normal((n, 3))
+    res[rng.uniform(size=n) < 0.2, 1] = np.nan
+    nbr = rng.integers(0, n, size=(n, 4))
+    nbr[rng.uniform(size=(n, 4)) < 0.3] = -1
+    rho, cnt = CG.residual_correlogram(res, nbr)
+    good = True
+    for j in range(4):
+        for v in range(3):
+            h = nbr[:, j] >= 0
+            a, b = res[h, v], res[nbr[h, j], v]
+            m = np.isfinite(a) & np.isfinite(b)
+            good &= np.isclose(rho[j, v], np.corrcoef(a[m], b[m])[0, 1]) and cnt[j, v] == m.sum()
+    wv = np.array([0.5, 0.3, 0.2])
+    rr = rho.copy(); rr[0, 1] = np.nan
+    cw = CG.weighted_curve(rr, wv)
+    ok("C2 per-rank correlations equal np.corrcoef over the observed pairs; the weighted "
+       "curve renormalizes over finite values",
+       good and np.isclose(cw[0], (0.5 * rr[0, 0] + 0.2 * rr[0, 2]) / 0.7)
+       and np.isclose(cw[1], wv @ rho[1]))
+
+    ok("C3 choose_k: the first rank below the cutoff (NaN never counts); None if no rank is",
+       CG.choose_k(np.array([0.5, np.nan, 0.12, 0.08, 0.2]), 0.1) == 4
+       and CG.choose_k(np.array([0.5, 0.3]), 0.1) is None
+       and CG.max_after(np.array([0.5, 0.08, 0.2]), 2) == 0.2)
+
+    # a field with a known correlogram: a moving average of window 8 along a line, so
+    # neighbors at distance d (ranks 2d-1, 2d) correlate 1 - d/8; 0.125 at d = 7, 0 at d = 8
+    m = 40000
+    e = np.random.default_rng(9).standard_normal(m + 8)
+    field = np.convolve(e, np.ones(8), mode="valid")[:m]
+    ids = np.array([f"t{i:05d}" for i in range(m)])
+    nb, _ = CG.neighbor_ranks(ids, np.zeros(m), np.arange(m) * 1e-3, ids, 20)
+    rho, _ = CG.residual_correlogram(field[:, None], nb)
+    curve = CG.weighted_curve(rho, np.ones(1))
+    ks = {c: CG.choose_k(curve, c) for c in (0.05, 0.1, 0.2)}
+    ok(f"C4 a field with known correlation 1 - d/8: k = 15 at cutoff 0.1 and 0.05 (d = 8), "
+       f"13 at 0.2 (d = 7); got {ks}", ks == {0.05: 15, 0.1: 15, 0.2: 13},
+       np.round(curve, 3))
+
+
+def correlogram_runner_tests(tmp: Path, rp: Repo):
+    code = rp.root / "src" / "modeling"
+    for f in ("correlogram.py", "buffer_correlogram.py"):
+        shutil.copy(HERE / f, code / f)
+    extra = pd.DataFrame({"GEOID": ["99001000001", "99001000002"], "lat": [35.5, 35.2],
+                          "lon": [-99.5, -99.1]})               # excluded tracts still count
+    pd.concat([rp.tracts[["GEOID", "lat", "lon"]], extra]).to_parquet(
+        rp.acs / "acs_tracts_all.parquet", index=False)
+    runs = rp.root / "data" / "runs"
+    before = set(runs.glob("*-buffer-k-*")) if runs.exists() else set()
+
+    def run(*argv):
+        r = subprocess.run([sys.executable, "buffer_correlogram.py", *map(str, argv)], cwd=code,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    rc, log = run("--dev-test-states", "36,13", "--dry-run", "--kmax", "20")
+    ok("E6 buffer_correlogram --dry-run prints the plan and writes nothing",
+       rc == 0 and "Dry run: nothing written" in log
+       and set(runs.glob("*-buffer-k-*")) == before, log)
+
+    rc, log = run("--dev-test-states", "36,13", "--widths", "128,256", "--kmax", "20")
+    new = sorted(set(runs.glob("*-buffer-k-dev-*")) - before)
+    good = rc == 0 and len(new) == 1
+    if good:
+        a = new[0] / "artifacts"
+        cg = pd.read_csv(a / "correlogram.csv")
+        rz = np.load(a / "oof_residuals.npz")
+        cz = np.load(a / "correlogram.npz")
+        info = json.loads((a / "run_info.json").read_text())
+        n_train = int((~rp.tracts["state_fips"].isin(["36", "13"])).sum())
+        rep = (a / "report.txt").read_text()
+        good = (len(cg) == 20 and list(cg["rank"]) == list(range(1, 21))
+                and rz["residuals"].shape == (n_train, 5) and len(rz["geoid"]) == n_train
+                and np.allclose(cg["rho_weighted"], cz["curve"], equal_nan=True, rtol=1e-5)
+                and "Cutoff 0.1:" in rep and "Cutoff 0.05:" in rep and "Cutoff 0.2:" in rep
+                and "DEV SPLIT" in rep and info["chosen_config"] in ([128, 1.0], [256, 1.0])
+                and (cg["share_neighbors_in_pool"] < 1).all())
+    ok("E7 buffer_correlogram writes a correlogram over ranks 1..kmax, residuals for every "
+       "training tract, and k at each cutoff", good, log)
+
+    (rp.acs / "acs_tracts_all.parquet").unlink()
+    rc, log = run("--dev-test-states", "36,13", "--widths", "256", "--kmax", "20")
+    ok("E8 without the all-tracts file it stops (neighbor ranks must count every tract)",
+       rc != 0 and "all-tracts" in log, log)
+
+
 def config_tests():
     import run_ridge_baseline as M
     c = M.build_configs
@@ -605,9 +776,12 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="modeling_test_"))
     try:
         ridge_tests()
+        oof_tests()
+        correlogram_tests()
         config_tests()
         rp = data_tests(tmp)
         runner_tests(tmp, rp)
+        correlogram_runner_tests(tmp, rp)
     except Exception:
         RESULTS.append(False)
         print(f"FAIL crashed after {NAMES[-1] if NAMES else 'setup'}:\n" + traceback.format_exc())

@@ -11,7 +11,9 @@ never be committed.)
 | `data.py` | Loads ACS targets (C1, C2), MIND inputs (C3) and the split (C4), aligned by GEOID, with read-side guards |
 | `ridge_cp.py` | Chunked-penalty ridge on MIND (D8) with exact cross-validation from per-fold sums |
 | `run_ridge_baseline.py` | Runs the D8 baseline over D6's 11 configurations and writes results to `data/runs/` |
-| `test_modeling.py` | Offline tests: every ridge R^2 against a direct solve; loader guards; end-to-end runs |
+| `correlogram.py` | Residual correlogram by neighbor rank, and the k rule (U4) |
+| `buffer_correlogram.py` | Chooses U4's buffer k (`build_splits.py --buffer-k`) from D8's out-of-fold residuals (#28) |
+| `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram; loader guards; end-to-end runs |
 
 ## Before a run
 
@@ -105,7 +107,7 @@ state-grouped folds (U3): every validation tract is in a state the fit never saw
 same kind of gap as the final test. `--cv random` puts each training tract in a random
 fold, so its neighbors are in training. The gap between the two shows the spatial
 leakage the partitioning design avoids. U4's buffer correlogram also uses random folds
-(#28), but it needs out-of-fold residuals, which this runner doesn't output yet.
+(#28); `buffer_correlogram.py` below runs it.
 
 **Outputs**, in `data/runs/<run id>/artifacts/`:
 - `report.txt`: summary;
@@ -116,6 +118,44 @@ leakage the partitioning design avoids. U4's buffer correlogram also uses random
   ID, the cache manifest and reports, the split source, git commit, versions).
 
 `data/runs/` isn't in Git. To share a run: `aws s3 cp data/runs/<run id>/ s3://cs-230-data/runs/<run id>/ --recursive`.
+
+## Choosing the buffer k (U4, #28)
+
+The rule (Overleaf notes, U4): out-of-fold residuals of chunked-penalty ridge on MIND
+from 5-fold CV over random training tracts, averaged over training targets with the U2
+weights; k is the smallest neighbor rank at which neighbors' residual correlation falls
+below 0.1.
+
+    cd src/modeling
+    python buffer_correlogram.py --test-states-file ../../data/processed/splits/test_states.json --dry-run
+    python buffer_correlogram.py --test-states-file ../../data/processed/splits/test_states.json
+    python buffer_correlogram.py --test-states-file ... --widths 3072    # one configuration, faster
+
+It cross-validates the configurations on random folds, takes the one with the highest
+weighted pooled R^2 and each fold's alpha chosen on the other folds, and predicts each
+training tract from the fit on the other folds. For neighbor rank j (the j-th nearest
+tract out of *all* tracts in `acs_tracts_all.parquet`, the same neighbors
+`build_splits.py`'s buffer drops), it correlates each training tract's residual with its
+j-th neighbor's, per target, then averages over targets with the U2 weights. The report
+gives k at the cutoff (0.1) and at 0.05 and 0.2, to show how much the cutoff matters,
+with the median distance at each rank and whether the curve rises back above a cutoff
+after crossing it. The rank that first falls below the cutoff is itself buffered (the
+rule read literally), one rank more conservative than the minimal buffer.
+
+Run it on the locked test states, not a split file: k has to be chosen before the final
+split exists, and a split file's held-out PUMAs and buffer would drop out of the pool.
+Then rebuild the split with the k it reports:
+
+    cd src/data_retrieval
+    python build_splits.py --test-states <locked states> --n-test-states 0 --buffer-k <k>
+
+Time: the CV costs what `run_ridge_baseline.py --cv random` does for the same
+configurations, plus one more fold pass at the chosen configuration; `--dry-run`
+estimates it. The correlogram step itself, timed on synthetic data of full size (75,000
+tracts, 389 targets, `--kmax 200`), took about 2 minutes and 2.2 GB peak memory on a
+laptop; the whole run needs about 3 GB. The real-data run hasn't been timed yet. Outputs, in `data/runs/<time>-buffer-k-<label>-<id>/artifacts/`:
+`report.txt`, `correlogram.csv` (one row per rank, also per family), `correlogram.npz`,
+`oof_residuals.npz` (residuals per training tract and target) and `run_info.json`.
 
 ## Split-file format (build_splits.py, PR #26)
 
@@ -135,7 +175,6 @@ loader refuses:
 ## Not here yet
 
 - the coordinate-IDW baseline (D8);
-- out-of-fold predictions, for #28's correlogram;
 - the Matryoshka MLP and its probes (U5).
 
 ## Tests
