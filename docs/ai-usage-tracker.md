@@ -98,3 +98,33 @@ Claude Code should automatically track AI usage for us to disclose here:
   against a direct solve, neighbor ranks against brute force, correlations
   against `np.corrcoef`, and a synthetic field with a known correlogram. Not
   yet run on the real data (no local data or AWS access in that session).
+
+## 2026-11-09/10 — Claude (Opus 5.5, claude.ai), Cathy
+
+- Variable selection and target side: Option B families in `acs_slice.py` (D13);
+  `select_variables.py` (training tracts of the split only; found and fixed a bug where
+  medians and density were never log-transformed, because `row.transform` on a pandas
+  row is the `Series.transform` method; coded medians count as missing; 6 per family;
+  breadth-first across tables, factored into `pick_family()`; rule 0 drops pruned
+  targets); new `analyze_targets.py` (reliability, pruning flags, main design and
+  evaluation set, Moran's I, the family clustering check). Decisions recorded in D12,
+  D13, D15-D17; the team chose the options (Option B, pruning as the main design, coded
+  medians as missing, 18 headline variables, fold buffers, deferring the family split).
+- Reviewed a teammate's split, correlogram and MLP code: found the MLP runner crashing
+  against the new loader, table weights contradicting D12 in the loss and reports, and
+  the k correlogram pooling the held-out PUMAs (fixed: the pool is everything outside
+  them, which doesn't depend on k).
+- Fold buffers (D14): per-fold roles in `build_splits.py` (fold buffer, whole-PUMA
+  early-stopping sets with their own buffer), exact per-fold exclusions in
+  `ridge_cp.cross_validate`, loader validation in `data.py`, `run_common.py` shared by
+  both runners, `run_mlp.py` / `mlp.py` reworked to use them, `check_splits.py` checks.
+- Training-target variants (D12(b)): `target_variants.py`, `compare_runs.py` (paired
+  jackknife, pre-registered decision rule); evaluation-only headline targets in
+  `data.py`.
+- Tests written and run offline on synthetic data (`test_target_analysis.py`,
+  `test_splits.py`, `test_modeling.py`, `test_mlp.py`, `test_compare_runs.py`), each
+  new guard also checked by breaking the code on purpose. Not run on the real data
+  (no data access in these sessions).
+- Docs: `design-decisions.md`, `data-inventory.md`, both READMEs, `docs/README.md`;
+  factual updates to the milestone draft's method description (no results or
+  interpretation written).

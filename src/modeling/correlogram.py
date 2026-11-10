@@ -3,19 +3,21 @@ correlogram.py -- residual correlogram by neighbor rank, for choosing U4's buffe
 
 U4 (Overleaf notes): choose k before evaluation from a residual correlogram: out-of-fold
 residuals of chunked-penalty ridge on MIND (D8) from 5-fold CV over random training
-tracts, averaged over training targets with the U2 weights; take the smallest k at which
-neighbors' residual correlation falls below 0.1.
+tracts, averaged over training targets with the U2 weights (D12: uniform); take the
+smallest k at which neighbors' residual correlation falls below 0.1.
 
 Neighbor rank j means the same thing as in build_splits.py's buffer: the j-th nearest
 tract out of ALL tracts (acs_tracts_all.parquet, so excluded tracts still count), by
 straight-line distance between representative points on the unit sphere. A buffer of k
 drops ranks 1..k around each held-out tract.
 
-For each rank j and target v, rho[j, v] is the Pearson correlation, over training-pool
-tracts i whose j-th neighbor is also in the training pool and where both residuals are
-observed, between i's residual and that neighbor's. (A pair i, n appears twice when each
+For each rank j and target v, rho[j, v] is the Pearson correlation, over pool tracts i
+(buffer_correlogram.py's --pool; never the held-out PUMAs by default) whose j-th neighbor
+is also in the pool and where both residuals are observed, between i's residual and that
+neighbor's. (A pair i, n appears twice when each
 is among the other's j nearest; that only reweights pairs, it doesn't bias rho.) The
-curve is the U2-weighted mean over targets, renormalized over targets with a finite rho.
+curve is the weighted mean over targets (D12: uniform), renormalized over targets with a
+finite rho.
 
 choose_k(curve, cutoff) returns the smallest rank whose correlation is below the cutoff.
 That rank itself goes into the buffer, so the nearest training tract a held-out tract
@@ -101,7 +103,8 @@ def residual_correlogram(res: np.ndarray, nbr: np.ndarray):
 
 
 def weighted_curve(rho: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """U2-weighted mean over targets at each rank, renormalized over finite values."""
+    """Weighted mean over targets at each rank (D12's uniform weights in practice),
+    renormalized over finite values."""
     ok = np.isfinite(rho)
     w = np.where(ok, weights[None, :], 0.0)
     tot = w.sum(axis=1)

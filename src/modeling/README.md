@@ -1,6 +1,6 @@
 # Modeling
 
-Training-data loading and baselines. The Matryoshka MLP will live here too.
+Training-data loading, baselines, the buffer correlogram and the Matryoshka MLP.
 
 (Keep the folder name: the repo's `.gitignore` excludes any directory named `models/`,
 `runs/`, `artifacts/` or `outputs/`, so a folder called `src/models/` would silently
@@ -13,7 +13,14 @@ never be committed.)
 | `run_ridge_baseline.py` | Runs the D8 baseline over D6's 11 configurations and writes results to `data/runs/` |
 | `correlogram.py` | Residual correlogram by neighbor rank, and the k rule (U4) |
 | `buffer_correlogram.py` | Chooses U4's buffer k (`build_splits.py --buffer-k`) from D8's out-of-fold residuals (#28) |
-| `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram; loader guards; end-to-end runs |
+| `mlp.py` | The Matryoshka MLP (D1, D2, D7); fits on the split file's fit tracts and stops early on its stop tracts (D14) |
+| `run_mlp.py` | Trains it on the split file's folds and scores the embedding with ridge probes (U5), like the baseline; `--train-targets` picks the training-target variant (D12(b); default `main`, the pruned design) |
+| `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
+| `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
+| `compare_runs.py` | Compares a comparison run with the main-design run: paired jackknife over folds, D12's decision rule |
+| `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
+| `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs |
+| `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
 
 ## Before a run
 
@@ -32,10 +39,16 @@ never be committed.)
    Each report records the SHA-256 of the cache it checked. The loader refuses a cache
    whose current report says FAIL, warns about one without a current check report, and
    ignores (with a warning) a report written for a different cache file.
-3. A split file from `build_splits.py` (issue #34): held-out PUMAs + buffer, PUMA-grouped
-   CV folds over what's left. For fast iteration, point `--split-file`, `--tracts` and
-   `--cache` at `build_small_subset.py` + `build_splits.py`'s small output instead, with
-   `--allow-incomplete-build` (a subset build's `BUILD_INFO.txt` says SUBSET).
+3. A split file from the current `build_splits.py` (issue #34, D14): held-out PUMAs +
+   buffer, PUMA-grouped CV folds, and per fold the fold buffer and the early-stopping set.
+   Runs refuse an older split without the per-fold roles. For fast iteration, point
+   `--split-file`, `--tracts` and `--cache` at `build_small_subset.py` + `build_splits.py`'s
+   small output instead, with `--allow-incomplete-build`.
+4. The target analysis for that split (`src/data_retrieval/analyze_targets.py`): it
+   defines the evaluation set (the kept training targets; pruned targets are never
+   scored) and the main design. Runs refuse a missing one or one from another split.
+   `--all-targets` skips it for development runs (it scores every training target and
+   says so; not for reporting).
 
 ## Running the ridge baseline
 
@@ -79,9 +92,11 @@ folds) / (sum of variances), with each fold's variance taken around that fold's 
 so a constant offset between states counts as error. Averaging per-fold R^2 instead
 blows up when a target barely varies in some fold. Subway commuting in a fold without
 subway states scored -4.4 that way in a dev run, from tiny errors. Pooling counts each
-fold in proportion to its variance. Means over targets use the U2 weights
-(`--weights table`, the default: each table's targets share one unit). The +- is a
-jackknife over folds (each fold left out in turn); with 5 folds it's a rough guide.
+fold in proportion to its variance. Means over targets use D12's weights (`--weights
+uniform`, the default: every target counts equally, as in the loss and the D6 metric;
+`--weights table`, each table's targets sharing one unit, is a sensitivity check only).
+The +- is a jackknife over folds (each fold left out in turn); with 5 folds it's a rough
+guide.
 
 **Which number to report.** alpha is chosen per target two ways:
 
@@ -94,12 +109,20 @@ jackknife over folds (each fold left out in turn); with 5 folds it's a rough gui
 `summary.csv` also lists the mean of per-fold R^2 (the unstable old way) for comparison
 only.
 
-**Split vs random folds.** `--cv split` (the default) uses the split file's own CV
-folds, PUMA-grouped by default (U3): every validation tract is in a PUMA the fit never
-saw, the same kind of gap as the held-out-PUMA test. `--cv random` puts each training
-tract in a random fold, so its neighbors are in training. The gap between the two shows
-the spatial leakage the partitioning design avoids. U4's buffer correlogram also uses
-random folds (#28); `buffer_correlogram.py` below runs it.
+**Which folds.** `--cv split` (the default, and the number to report) uses the split
+file's PUMA-grouped folds with the fold buffer (D14): when validating fold f, the other
+folds' tracts among the 8 nearest of a fold-f tract are never fit on, so every validation
+tract faces the same gap as the held-out-PUMA test (`ridge_cp.cross_validate(exclude=)`
+subtracts their sums, so the fit stays exact). `--cv split-nobuffer` uses the same folds
+without it, and `--cv random` puts each training tract in a random fold. The three
+together show the leak the design removes (the partitioning section); only `split` is
+reported as the baseline. U4's buffer correlogram also uses random folds (#28), on
+purpose; `buffer_correlogram.py` below runs it.
+
+**Which targets.** The evaluation set (`run_common.py`): the kept training targets plus
+any headline subtotals, which are evaluation-only targets (scored, never trained; D15).
+The report's means cover the scored training targets; the headline variables also get
+an equal-weight mean of their own.
 
 **Outputs**, in `data/runs/<run id>/artifacts/`:
 - `report.txt`: summary;
@@ -113,10 +136,10 @@ random folds (#28); `buffer_correlogram.py` below runs it.
 
 ## Choosing the buffer k (U4, #28)
 
-The rule (Overleaf notes, U4): out-of-fold residuals of chunked-penalty ridge on MIND
-from 5-fold CV over random training tracts, averaged over training targets with the U2
-weights; k is the smallest neighbor rank at which neighbors' residual correlation falls
-below 0.1.
+The rule (Overleaf notes, U4; D14 in `docs/design-decisions.md`): out-of-fold residuals
+of chunked-penalty ridge on MIND from 5-fold CV over random training tracts, averaged
+over training targets with the U2 weights (D12: uniform); k is the smallest neighbor rank
+at which neighbors' residual correlation falls below 0.1.
 
     cd src/modeling
     python buffer_correlogram.py --dry-run
@@ -128,50 +151,103 @@ weighted pooled R^2 and each fold's alpha chosen on the other folds, and predict
 tract from the fit on the other folds. For neighbor rank j (the j-th nearest tract out
 of *all* tracts in `acs_tracts_all.parquet`, the same neighbors `build_splits.py`'s
 buffer drops), it correlates each tract's residual with its j-th neighbor's, per
-target, then averages over targets with the U2 weights. The report gives k at the
+target, then averages over targets with D12's uniform weights. The report gives k at the
 cutoff (0.1) and at 0.05 and 0.2, to show how much the cutoff matters, with the median
 distance at each rank and whether the curve rises back above a cutoff after crossing
 it. The rank that first falls below the cutoff is itself buffered (the rule read
 literally), one rank more conservative than the minimal buffer.
 
-The pool is every filtered tract by default: k has to be chosen before the split exists,
-and a split file's held-out PUMAs and buffer would drop out of the pool (`--split-file`
-uses one anyway). Then rebuild the split with the k it reports:
+**The pool never includes the held-out PUMAs** (`--pool`, default `outside-held-out`):
+every filtered tract outside the held-out PUMAs of `--split-file` (default the shared
+split), i.e. its training and buffer tracts. `build_splits.py` draws the held-out PUMAs
+before it uses k (they depend only on `--seed` and `--puma-holdout-frac`), so any split
+built with the final seed and fraction gives the same pool, whatever its `--buffer-k`:
+no circularity, and no test tract's target is used. Buffer tracts are in the pool because
+the buffer itself depends on k; they aren't test tracts, and a held-out tract is never a
+pair partner. `--pool train` (training tracts only) is a self-consistency check of a
+split's k; `--pool all` (held-out PUMAs included) reproduces the first run, for
+comparison only, and the report says not to rebuild from it.
+
+If k differs from `build_splits.py`'s `TUNED_BUFFER_K`, rebuild the split with it and
+update `TUNED_BUFFER_K`, D14 and the results file together:
 
     cd src/data_retrieval
     python build_splits.py --buffer-k <k>
+
+A rebuilt split changes the training tracts and the CV folds, so everything computed on
+the old split must be rerun on the new one: `select_variables.py --split-file`,
+`analyze_targets.py` (`target_variants.py` refuses an analysis from another split), and
+every run.
 
 Time: on all filtered tracts, each full-width configuration takes about 7 minutes of
 CV on a laptop, the refit at the chosen one about 7 more, and the correlogram about 2
 (`--widths 3072`: about 16 minutes in all; D6's 11 configurations: about 45). `--dry-run`
 estimates it, somewhat high. It needs about 3 GB of memory. Outputs, in
-`data/runs/<time>-buffer-k-<all|file>-<id>/artifacts/`: `report.txt`, `correlogram.csv`
+`data/runs/<time>-buffer-k-<outside|train|all>-<id>/artifacts/`: `report.txt`, `correlogram.csv`
 (one row per rank, also per family), `correlogram.npz`, `oof_residuals.npz` (residuals
 per pool tract and target) and `run_info.json`. Results so far:
-[`docs/buffer-k-correlogram-results.txt`](../../docs/buffer-k-correlogram-results.txt).
+[`docs/buffer-k-correlogram-results.txt`](../../docs/buffer-k-correlogram-results.txt)
+(k = 8, the team's decision; it replaces 9 from the first run, which pooled every
+filtered tract).
 
 ## Split-file format (build_splits.py, issue #34)
 
 A parquet or CSV with:
 - `GEOID`;
 - `split`: `train`, `held_out_puma` or `buffer`;
-- `cv_fold`: 0..K-1 for train rows, -1 otherwise.
+- `cv_fold`: 0..K-1 for train rows, -1 otherwise;
+- `fold0`..`fold<K-1>`: each tract's role in that fold, `val`, `gap`, `stop`, `stop_gap`
+  or `fit` (`out` outside the training pool). Required by every training run; optional
+  for loading (the correlogram needs none).
 
 `read_split_file()` in `data.py` maps the split values to the loader's internal roles; if
 `build_splits.py` changes its columns, that function is the only place to adapt. The
 loader refuses:
 - a filtered tract without a role;
-- a train tract without a fold, or a non-train tract with one.
+- a train tract without a fold, or a non-train tract with one;
+- per-fold roles that disagree with `cv_fold` (a tract is `val` exactly in its own fold),
+  roles outside the training pool, unknown roles, or a fold without stop or fit tracts.
+
+## Running the MLP
+
+    python run_mlp.py --split-file ../../data/processed/splits/splits.parquet --dry-run
+    python run_mlp.py --split-file ../../data/processed/splits/splits.parquet
+    python run_mlp.py --split-file ... --train-targets all           # or reliability
+
+Same split file, folds, evaluation set, scoring and outputs as the ridge baseline
+(above), plus `training_log.csv` and per-fold checkpoints. Each fold fits on the split
+file's `fit` tracts and stops early on its `stop` tracts (whole PUMAs with their own
+buffer); the probes fit on the other folds outside the fold buffer. `--seed` changes only
+initialization and batch order. `--allow-incomplete-build` works as for the baseline.
+
+**Training targets** (`--train-targets`, D12(b)): `main` (the default) is the target
+analysis's main design, `pruned` (or `all` under its fallback); `all` and `reliability`
+are the comparisons. Only the loss weights change; every variant is scored on the same
+evaluation set, so runs compare. Headline subtotals get loss weight 0 in every variant.
+
+**Comparing variants** (the decision rule is fixed in D12):
+
+    python compare_runs.py --main ../../data/runs/<main (pruned) run> \
+        --variant ../../data/runs/<all run> --variant ../../data/runs/<reliability run>
+
+It needs runs on the same split (same folds) and full runs (every fold), scores each on
+the kept training targets (the decision set) and the headline variables, and uses a
+paired jackknife over folds. A comparison replaces the main design only if it wins on
+the decision set by more than one paired SE and a second seed pair agrees.
 
 ## Not here yet
 
 - the coordinate-IDW baseline (D8);
-- the Matryoshka MLP and its probes (U5).
+- the dimensions-vs-smoothness analysis script (D16; Moran's I per target is already in
+  the target analysis);
+- the held-out-PUMA evaluation (used once, at the end).
 
 ## Tests
 
-    python test_modeling.py
+    python test_modeling.py        # ridge, loader, correlogram, the baseline runner
+    python test_mlp.py             # needs TensorFlow
+    python test_compare_runs.py
 
-Offline, about a minute; writes only to a temporary folder. The central test (R1)
+Offline, about a minute each; they write only to a temporary folder. The central test (R1)
 compares every R^2 against a direct solve on the actual rows. Each guard was also checked
 by breaking it on purpose and confirming a test fails.

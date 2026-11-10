@@ -3,27 +3,47 @@
 select_variables.py -- headline-variable selection (Unaddressed decision U1).
 
 Applies the U1 rules, in order, to the candidates in variables.csv, using only
-the filtered tracts of the NON-TEST states:
+training tracts: with --split-file (the current design, build_splits.py), the tracts
+whose split is "train", so held-out PUMAs and their buffers never enter a statistic
+(the design-decisions global rule); --test-states (the retired locked-states design)
+is kept for old dry runs only:
 
-  1. Missingness  <= --max-missing      (default 0.05)
+  1. Missingness  <= --max-missing      (default 0.05), counting a median's coded tracts
+     as missing: there the Census reports it only as an open-ended bound ("3,500+"), so
+     its value is a floor or ceiling and its SE unknown (U1, decided 11/2026: option (c),
+     no new threshold)
   2. Reliability  >= --min-reliability  (default 0.7); 1 - mean(SE^2)/Var(y),
      on the transformed scale (log for medians and density)
   3. Non-redundancy within each family: complete-linkage clustering on
      1 - |Spearman rho|, cut so every pair in a cluster has |rho| >= --corr-cut
      (default 0.8); keep the most reliable variable per cluster
   4. Spatial spread: Moran's I (k-nearest-neighbor weights, --moran-k, default 8);
-     tertiles over all survivors; each family picks round-robin across the
-     tertiles (most reliable eligible survivor each time; ties by variable ID)
-  5. Coverage: --per-family picks per family (default 7), at most
-     --max-per-table from any one table (default 2), and never a subtotal
-     together with one of its own cells
+     tertiles over all survivors (so "low" means the same in every family); each family
+     picks round-robin across the tertiles, low first (most reliable eligible survivor
+     each time; ties by variable ID). With 6 picks that is exactly 2/2/2, so the set
+     leans neither toward smooth, easy-to-predict variables nor away from them
+  5. Coverage: --per-family picks per family (default 6, so 18 in all: every topic counts
+     the same in the primary metric, and every pick can come from a different table even
+     in the smallest family); breadth-first across tables (within the tertile being
+     filled, a table not yet picked wins; a second pick from a table only when no other
+     table can fill the slot), at most --max-per-table from any one table (default 2),
+     and never a subtotal together with one of its own cells. A family with fewer
+     eligible survivors keeps fewer picks; slots never move to another family
+Before rule 1, rule 0 drops any training target that analyze_targets.py's fixed rule
+prunes (D12(b): pruned targets are never trained on or scored, so they can't be headline
+variables). Run analyze_targets.py on the same split first (--target-analysis); the
+script refuses an analysis from another split. Subtotals aren't training targets, so the
+pruning rule doesn't apply to them; as headline variables they are scored as
+evaluation-only targets (D15).
 
 Usage:
-    # final run, once the team has locked test states and families
-    python select_variables.py --test-states 04,13,27,36,41
+    # final run: the shared split, after the national build with locked families
+    python select_variables.py --split-file ../../data/processed/splits/splits.parquet \
+        --write-variables
 
     # code test only (writes to selection_dryrun/, marked DO NOT USE)
-    python select_variables.py --dry-run --only-states 06,48 --test-states 48
+    python select_variables.py --dry-run --only-states 06,48 \
+        --split-file ../../data/processed/splits/splits.parquet
 
 Outputs (in --out-dir, default data/processed/selection/; DRY RUN goes to
 data/processed/selection_dryrun/):
@@ -36,6 +56,8 @@ in place after saving a backup copy.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import shutil
 import sys
 import warnings
@@ -59,11 +81,60 @@ def parse_states(arg: str) -> list[str]:
     return sorted({s.strip().zfill(2) for s in text.replace("\n", ",").split(",") if s.strip()})
 
 
+def pruned_targets(analysis_dir: Path, split_file: Path) -> set:
+    """Training targets analyze_targets.py's fixed rule prunes, from its output for this
+    split. Refuses a missing analysis, a dry-run one, or one built on another split."""
+    info_p, tab_p = analysis_dir / "target_analysis_info.json", analysis_dir / "targets.csv"
+    if not (info_p.exists() and tab_p.exists()):
+        sys.exit(f"no target analysis in {analysis_dir}: run analyze_targets.py on this split "
+                 "first (headline selection refuses pruned targets, D12(b))")
+    info = json.loads(info_p.read_text())
+    if info.get("dry_run"):
+        sys.exit(f"{analysis_dir} holds a DRY RUN target analysis; rerun it for real")
+    h = hashlib.sha256(Path(split_file).read_bytes()).hexdigest()
+    if info["sha256"]["split_file"] != h:
+        sys.exit(f"the target analysis in {analysis_dir} was built on a different split file "
+                 f"than {split_file}; rerun analyze_targets.py on this split")
+    tab = pd.read_csv(tab_p, dtype={"variable_id": str})
+    return set(tab.loc[tab["prune"].astype(str).str.lower().eq("true"), "variable_id"])
+
+
+def read_train_split(path: Path, geoids: pd.Series) -> pd.Series:
+    """The split role ('train', 'held_out_puma' or 'buffer') of each filtered tract, in
+    the order of `geoids`. Refuses a split file that doesn't give every filtered tract a
+    role: it was built from a different national build, and the tracts it misses would
+    silently enter (or leave) the statistics."""
+    sp = pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path, dtype={"GEOID": str})
+    if not {"GEOID", "split"} <= set(sp.columns):
+        sys.exit(f"{path} lacks GEOID/split columns; is it build_splits.py's output?")
+    sp["GEOID"] = sp["GEOID"].astype(str)
+    if sp["GEOID"].duplicated().any():
+        sys.exit(f"GEOIDs repeat in {path}")
+    role = geoids.map(sp.set_index("GEOID")["split"])
+    if role.isna().any():
+        sys.exit(f"{int(role.isna().sum())} filtered tracts have no split in {path} (e.g. "
+                 f"{geoids[role.isna()].iloc[0]}): it was built from another national build. "
+                 "Rebuild the split from the current tract files.")
+    bad = sorted(set(role) - {"train", "held_out_puma", "buffer"})
+    if bad:
+        sys.exit(f"unknown split values {bad} in {path}")
+    return role
+
+
+def field(row, name):
+    """A field of a variables.csv row, from iterrows() (a Series) or itertuples(). Not
+    row.<name>: on a Series, row.transform is pandas' Series.transform method, never the
+    column, so the log transform was silently skipped (U1 computed medians and density
+    on the raw scale) until this helper replaced it."""
+    return row[name] if isinstance(row, pd.Series) else getattr(row, name)
+
+
 def transformed(df, row):
     """Value and SE on the scale the model sees (log for log-transformed variables)."""
-    v = df[row.variable_id].astype(float)
-    se = df[row.variable_id + "_se"].astype(float) if row.variable_id + "_se" in df else None
-    if row.transform == "log":
+    vid, how = field(row, "variable_id"), field(row, "transform")
+    v = df[vid].astype(float)
+    se = df[vid + "_se"].astype(float) if vid + "_se" in df else None
+    if how == "log":
         with np.errstate(divide="ignore", invalid="ignore"):
             se = se / v if se is not None else None
             v = np.log(v.where(v > 0))
@@ -113,11 +184,63 @@ def spearman_pairwise(df):
     return pd.DataFrame(rho, index=df.columns, columns=df.columns)
 
 
+def pick_family(grp: pd.DataFrame, per_family: int, max_per_table: int):
+    """Rules 4-5 for one family's survivors (columns table, label, reliability,
+    variable_id, moran_tertile). Round-robin over the Moran's I tertiles (low, medium,
+    high, low, ...), each time taking the most reliable eligible survivor of the tertile
+    being filled, preferring a table not picked yet (breadth-first); a second pick from a
+    table only when no other table can fill the slot. Eligible = its table has fewer than
+    max_per_table picks and it is not nested with a pick (a subtotal and one of its own
+    cells). Returns (picks as index labels, notes)."""
+    order = grp.sort_values(["reliability", "variable_id"], ascending=[False, True]).index
+    picks, per_table, notes = [], Counter(), []
+
+    def nested(i, j):
+        if grp.loc[i, "table"] != grp.loc[j, "table"]:
+            return False
+        a, b = str(grp.loc[i, "label"]), str(grp.loc[j, "label"])
+        return b.startswith(a + " > ") or a.startswith(b + " > ")
+
+    def eligible(i):
+        return (i not in picks and per_table[grp.loc[i, "table"]] < max_per_table
+                and not any(nested(i, j) for j in picks))
+
+    tiers = ["low", "medium", "high"]
+    for tert in tiers:
+        if not any(grp.loc[i, "moran_tertile"] == tert for i in order):
+            notes.append(f"no survivor in the {tert} Moran's I tertile")
+    t = 0
+    while len(picks) < per_family:
+        pool = [i for i in order if eligible(i)]
+        if not pool:
+            break
+        hit = []
+        for _ in range(len(tiers)):  # next tertile that still has an eligible survivor
+            hit = [i for i in pool if grp.loc[i, "moran_tertile"] == tiers[t % 3]]
+            t += 1
+            if hit:
+                break
+        cands = hit if hit else pool      # pool: survivors with no Moran's I value
+        fresh = [i for i in cands if per_table[grp.loc[i, "table"]] == 0]
+        pick = (fresh or cands)[0]        # breadth-first: an unused table wins
+        picks.append(pick)
+        per_table[grp.loc[pick, "table"]] += 1
+    if len(picks) < per_family:
+        notes.append(f"only {len(picks)} picks (fewer eligible survivors than "
+                     f"--per-family {per_family})")
+    return picks, notes
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--test-states", required=True,
-                    help="locked test states: comma-separated FIPS codes, or a file of them")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--split-file",
+                     help="build_splits.py's split file: only tracts with split == 'train' "
+                          "are used (held-out PUMAs and buffers are left out)")
+    src.add_argument("--test-states",
+                     help="RETIRED design (locked test states): comma-separated FIPS codes, "
+                          "or a file of them; kept for old dry runs")
     ap.add_argument("--tracts", default=str(REPO_ROOT / "data/processed/ACS/acs_tracts_filtered.parquet"))
     ap.add_argument("--variables", default=str(REPO_ROOT / "data/processed/ACS/variables.csv"))
     ap.add_argument("--out-dir", default=None)
@@ -125,7 +248,10 @@ def main():
     ap.add_argument("--min-reliability", type=float, default=0.7)
     ap.add_argument("--corr-cut", type=float, default=0.8)
     ap.add_argument("--moran-k", type=int, default=8)
-    ap.add_argument("--per-family", type=int, default=7)
+    ap.add_argument("--per-family", type=int, default=6)
+    ap.add_argument("--target-analysis", default=str(REPO_ROOT / "data/processed/target_analysis"),
+                    help="analyze_targets.py's output for this split (its pruned targets are "
+                         "dropped by rule 0); not needed with --dry-run")
     ap.add_argument("--max-per-table", type=int, default=2)
     ap.add_argument("--dry-run", action="store_true",
                     help="code test: writes to selection_dryrun/, results must not be used")
@@ -143,15 +269,23 @@ def main():
         REPO_ROOT / ("data/processed/selection_dryrun" if args.dry_run else "data/processed/selection")
     out.mkdir(parents=True, exist_ok=True)
 
-    test_states = parse_states(args.test_states)
     variables = pd.read_csv(args.variables, dtype={"variable_id": str, "table": str})
     tracts = pd.read_parquet(args.tracts)
+    tracts["GEOID"] = tracts["GEOID"].astype(str)
     tracts["state_fips"] = tracts["state_fips"].astype(str).str.zfill(2)
+    split_counts = None
+    if args.split_file:
+        role = read_train_split(Path(args.split_file), tracts["GEOID"])
+        split_counts = role.value_counts().to_dict()
+        tracts = tracts[(role == "train").to_numpy()]
+    else:
+        test_states = parse_states(args.test_states)
+        tracts = tracts[~tracts["state_fips"].isin(test_states)]
     if args.only_states:
         tracts = tracts[tracts["state_fips"].isin(parse_states(args.only_states))]
-    data = tracts[~tracts["state_fips"].isin(test_states)].reset_index(drop=True)
+    data = tracts.reset_index(drop=True)
     if len(data) == 0:
-        sys.exit("No non-test tracts left; check --test-states / --only-states.")
+        sys.exit("No training tracts left; check --split-file / --test-states / --only-states.")
 
     # Candidates (U1): rates (leaves and subtotals), medians, population density.
     cand = variables[variables["kind"].isin(["rate", "median"]) |
@@ -167,12 +301,27 @@ def main():
     for i, row in cand.iterrows():
         v, se = transformed(data, row)
         vals[row.variable_id] = v
-        cand.loc[i, "missing_share"] = float(v.isna().mean())
+        cand.loc[i, "missing_share"] = float(v.isna().mean())   # missing only
         cand.loc[i, "reliability"] = reliability(v, se)
         coded = row.variable_id + "_coded"
-        cand.loc[i, "coded_share"] = float(data[coded].mean()) if coded in data else 0.0
+        is_coded = (data[coded].fillna(False).astype(bool) if coded in data
+                    else pd.Series(False, index=data.index))
+        cand.loc[i, "coded_share"] = float(is_coded.mean())
+        cand.loc[i, "missing_or_coded_share"] = float((v.isna() | is_coded).mean())  # rule 1
     cand["dropped_at"] = ""
-    cand.loc[cand["missing_share"] > args.max_missing, "dropped_at"] = "1 missingness"
+    pruned, prune_note = set(), "not applied (dry run or retired --test-states design)"
+    if args.split_file and not args.dry_run:
+        pruned = pruned_targets(Path(args.target_analysis), Path(args.split_file))
+        prune_note = f"{args.target_analysis} ({len(pruned)} pruned training targets)"
+    elif args.split_file and (Path(args.target_analysis) / "targets.csv").exists():
+        try:
+            pruned = pruned_targets(Path(args.target_analysis), Path(args.split_file))
+            prune_note = f"{args.target_analysis} ({len(pruned)} pruned training targets)"
+        except SystemExit as e:
+            warnings.warn(f"rule 0 skipped in this dry run: {e}")
+    cand.loc[cand["variable_id"].isin(pruned), "dropped_at"] = "0 pruned (D12)"
+    cand.loc[(cand["dropped_at"] == "") & (cand["missing_or_coded_share"] > args.max_missing),
+             "dropped_at"] = "1 missingness"
     rel_bad = (cand["dropped_at"] == "") & ~(cand["reliability"] >= args.min_reliability)
     cand.loc[rel_bad, "dropped_at"] = "2 reliability"
 
@@ -205,55 +354,19 @@ def main():
     cand["moran_tertile"] = pd.cut(cand["morans_i"], [-np.inf, q1, q2, np.inf],
                                    labels=["low", "medium", "high"]).astype(object)
 
-    # Rules 4-5: picks per family -------------------------------------------
-    # Round-robin over the Moran's I tertiles (low, medium, high, low, ...), taking the
-    # most reliable eligible survivor each time, so every family spans the full range of
-    # spatial smoothness. Eligible = its table has fewer than --max-per-table picks and it
-    # is not nested with an existing pick (a subtotal and one of its own cells).
+    # Rules 4-5: picks per family (pick_family) ------------------------------
     cand["selected"] = False
     notes = []
-
-    def nested(i, j):
-        if cand.loc[i, "table"] != cand.loc[j, "table"]:
-            return False
-        a, b = str(cand.loc[i, "label"]), str(cand.loc[j, "label"])
-        return b.startswith(a + " > ") or a.startswith(b + " > ")
-
     for fam, grp in cand.loc[survivors].groupby("family"):
-        order = grp.sort_values(["reliability", "variable_id"], ascending=[False, True]).index
-        picks, per_table = [], Counter()
-
-        def eligible(i):
-            return (i not in picks and per_table[cand.loc[i, "table"]] < args.max_per_table
-                    and not any(nested(i, j) for j in picks))
-
-        tiers = ["low", "medium", "high"]
-        for tert in tiers:
-            if not any(cand.loc[i, "moran_tertile"] == tert for i in order):
-                notes.append(f"{fam}: no survivor in the {tert} Moran's I tertile")
-        t = 0
-        while len(picks) < args.per_family:
-            pool = [i for i in order if eligible(i)]
-            if not pool:
-                break
-            for _ in range(len(tiers)):  # next tertile that still has an eligible survivor
-                hit = [i for i in pool if cand.loc[i, "moran_tertile"] == tiers[t % 3]]
-                t += 1
-                if hit:
-                    break
-            pick = hit[0] if hit else pool[0]  # pool[0]: survivors with no Moran's I value
-            picks.append(pick)
-            per_table[cand.loc[pick, "table"]] += 1
-        if len(picks) < args.per_family:
-            notes.append(f"{fam}: only {len(picks)} picks (fewer eligible survivors than "
-                         f"--per-family {args.per_family})")
+        picks, fam_notes = pick_family(grp, args.per_family, args.max_per_table)
+        notes += [f"{fam}: {x}" for x in fam_notes]
         cand.loc[picks, "selected"] = True
     cand.loc[(cand["dropped_at"] == "") & ~cand["selected"], "dropped_at"] = "5 not picked"
     cand.loc[cand["selected"], "dropped_at"] = "kept: selected"
 
     # Outputs ----------------------------------------------------------------
     cols = ["variable_id", "family", "table", "label", "kind", "transform", "missing_share",
-            "reliability", "coded_share", "cluster", "morans_i", "moran_tertile",
+            "coded_share", "missing_or_coded_share", "reliability", "cluster", "morans_i", "moran_tertile",
             "dropped_at", "selected"]
     cand[cols].to_csv(out / "candidates.csv", index=False)
     head = cand[cand["selected"]].sort_values(["family", "morans_i"])
@@ -263,21 +376,26 @@ def main():
     rep = banner + [
         f"Headline-variable selection (U1), {datetime.now():%Y-%m-%d %H:%M}",
         "=" * 72,
-        f"Test states (excluded): {', '.join(test_states)}",
+        (f"Split file: {args.split_file}; split roles of the filtered tracts: {split_counts}; "
+         "only 'train' tracts used" if args.split_file
+         else f"Test states (excluded, RETIRED design): {', '.join(test_states)}"),
         f"Tracts used: {len(data)} filtered tracts in {data['state_fips'].nunique()} states"
         + (f" (restricted to {args.only_states})" if args.only_states else ""),
-        f"Rules: missing <= {args.max_missing}, reliability >= {args.min_reliability}, "
+        f"Rule 0 (pruned training targets, D12(b)): {prune_note}",
+        f"Rules: missing (a median's coded tracts count as missing) <= {args.max_missing}, "
+        f"reliability >= {args.min_reliability}, "
         f"|rho| cut {args.corr_cut} within family, Moran's I k = {args.moran_k}, "
-        f"{args.per_family} per family, <= {args.max_per_table} per table",
+        f"{args.per_family} per family, breadth-first across tables, <= {args.max_per_table} per table",
         f"Moran's I tertile cut points over survivors: {q1:.3f}, {q2:.3f}",
         "", "Counts by family (candidates -> after each rule)",
-        f"  {'family':<22}{'cand':>6}{'miss':>6}{'rel':>6}{'red':>6}{'picked':>8}"]
+        f"  {'family':<22}{'cand':>6}{'pruned':>7}{'miss':>6}{'rel':>6}{'red':>6}{'picked':>8}"]
     for fam, g in cand.groupby("family"):
         n = len(g)
-        a1 = n - (g["dropped_at"] == "1 missingness").sum()
+        a0 = n - (g["dropped_at"] == "0 pruned (D12)").sum()
+        a1 = a0 - (g["dropped_at"] == "1 missingness").sum()
         a2 = a1 - (g["dropped_at"] == "2 reliability").sum()
         a3 = a2 - (g["dropped_at"] == "3 redundancy").sum()
-        rep.append(f"  {fam:<22}{n:>6}{a1:>6}{a2:>6}{a3:>6}{int(g['selected'].sum()):>8}")
+        rep.append(f"  {fam:<22}{n:>6}{a0:>7}{a1:>6}{a2:>6}{a3:>6}{int(g['selected'].sum()):>8}")
     rep += ["", "Notes"] + ([f"  {x}" for x in notes] or ["  none"])
     rep += ["", "Selected headline variables"]
     for _, r in head.iterrows():

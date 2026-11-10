@@ -16,11 +16,35 @@ via held-out PUMAs instead of extrapolation to unseen states):
   2. PUMA-grouped cross-validation folds (U3): over whatever training tracts are
      left, `--n-folds` folds, each built from whole PUMAs (never split a PUMA across
      folds), balanced by Census region and tract count.
+  3. Per-fold roles (D14's fold buffer and the MLP's early-stopping set), so every
+     fold faces the same kind of gap as the held-out test. For fold f, each training
+     tract is one of:
+        val       in fold f: the validation tracts
+        gap       in another fold, but among the --buffer-k nearest (of all tracts) of a
+                  fold-f tract: never fit on when validating fold f (the fold buffer)
+        stop      the MLP's early-stopping set for fold f: whole PUMAs drawn (seeded) from
+                  the other folds' tracts outside the gap, about --inner-frac of them
+        stop_gap  among the --buffer-k nearest of a stop tract: the MLP doesn't fit on
+                  them, so early stopping also faces a gap; ridge and the probes do
+        fit       everything else
+     Ridge (the baseline and the probes on the MLP's embedding) fits on fit + stop +
+     stop_gap; the MLP fits on fit and stops early on stop. Non-training tracts are
+     "out" in every fold. The inner sets use their own seeded generator, so adding
+     them leaves the held-out PUMAs, the buffer and the folds unchanged.
 
 --buffer-k: U4 picks k from a residual correlogram of the chunked-penalty ridge
-baseline on MIND (issue #28, src/modeling/buffer_correlogram.py). The default, 9, is
-that analysis's result over all filtered tracts (docs/buffer-k-correlogram-results.txt);
-rerun it and pass the new k if the tracts, targets or MIND cache change.
+baseline on MIND (issue #28, src/modeling/buffer_correlogram.py; D14 in
+docs/design-decisions.md). The default, TUNED_BUFFER_K = 8, is the team's decision
+(11/2026; D14, docs/buffer-k-correlogram-results.txt). It replaces 9, the first run's
+result, which pooled every filtered tract, the held-out PUMAs included. If k is ever
+changed, update TUNED_BUFFER_K, D14 and the results file together and rebuild the split;
+rerun the correlogram (its defaults: the pool outside the held-out PUMAs, D12's uniform
+weights) if the tracts, targets or MIND cache change.
+
+The held-out PUMAs are drawn first, from --seed and --puma-holdout-frac alone; k only
+decides which training tracts become buffer. So the held-out PUMAs, and the
+correlogram's pool, are the same for every k. The CV folds are assigned after the
+buffer, so they do change with k.
 
 Usage:
     # quick check first
@@ -40,8 +64,10 @@ data/processed/splits_dryrun/):
                           puma_id, split (train/held_out_puma/buffer),
                           cv_fold (0-indexed, 0..--n-folds-1 for split == train, -1
                           otherwise)
-    split_report.txt      counts per split category, per fold, and training data
-                          lost to the PUMA holdout + buffer
+                          fold0..fold<K-1>: each tract's role for that fold (val, gap,
+                          stop, stop_gap, fit; "out" outside the training pool)
+    split_report.txt      counts per split category, per fold and per role, and the
+                          training data lost to the PUMA holdout, buffer and fold buffers
 """
 from __future__ import annotations
 
@@ -55,7 +81,7 @@ from scipy.spatial import cKDTree
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]  # src/data_retrieval -> src -> repo root
 
-TUNED_BUFFER_K = 9  # U4's correlogram (docs/buffer-k-correlogram-results.txt)
+TUNED_BUFFER_K = 8  # U4/D14, decided 11/2026 (docs/buffer-k-correlogram-results.txt); see the docstring
 
 
 def build_kdtree(all_points: pd.DataFrame) -> tuple[cKDTree, np.ndarray]:
@@ -116,6 +142,53 @@ def assign_cv_folds(train: pd.DataFrame, n_folds: int, rng: np.random.Generator)
     return assignment
 
 
+def fold_roles(train: pd.DataFrame, tree: cKDTree, ids: np.ndarray, all_points: pd.DataFrame,
+               k: int, n_folds: int, inner_frac: float, seed: int) -> pd.DataFrame:
+    """Each training tract's role in each fold (see the docstring), as columns
+    fold0..fold<n_folds-1> aligned with `train`. Neighbors are the k nearest of all
+    tracts, as for the test buffer."""
+    g = train["GEOID"].astype(str).to_numpy()
+    pos_of = pd.Series(np.arange(len(g)), index=g)
+    pts = all_points.reindex(g)
+    have = pts["lat"].notna().to_numpy() & pts["lon"].notna().to_numpy()
+    nb = np.full((len(g), k + 1), -1)
+    if have.any():
+        la, lo = np.radians(pts.loc[have, "lat"].to_numpy()), np.radians(pts.loc[have, "lon"].to_numpy())
+        xyz = np.column_stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)])
+        _, idx = tree.query(xyz, k=k + 1)             # +1: a tract is its own nearest
+        nb[have] = pos_of.reindex(ids[idx.ravel()]).fillna(-1).to_numpy(int).reshape(idx.shape)
+    fold = train["cv_fold"].to_numpy()
+    puma = train["puma_id"].astype(str).to_numpy()
+
+    def near(mask):
+        """Training tracts among the k nearest of any tract in mask."""
+        hit = np.zeros(len(g), bool)
+        p = nb[mask].ravel()
+        hit[p[p >= 0]] = True
+        return hit
+
+    out = {}
+    for f in range(n_folds):
+        val = fold == f
+        gap = near(val) & ~val
+        eligible = ~val & ~gap
+        uniq = np.unique(puma[eligible])
+        order = np.random.default_rng([seed, f]).permutation(uniq)
+        counts = pd.Series(puma[eligible]).value_counts()
+        chosen, n = [], 0
+        for q in order[:-1]:                          # at least one PUMA, never all
+            chosen.append(q)
+            n += int(counts[q])
+            if n >= inner_frac * eligible.sum():
+                break
+        stop = eligible & np.isin(puma, chosen)
+        stop_gap = eligible & ~stop & near(stop)
+        role = np.full(len(g), "fit", dtype=object)
+        role[val], role[gap], role[stop], role[stop_gap] = "val", "gap", "stop", "stop_gap"
+        out[f"fold{f}"] = role
+    return pd.DataFrame(out, index=train.index)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--filtered-parquet", type=Path,
@@ -129,6 +202,9 @@ def main():
                    help=f"buffer size (U4); default {TUNED_BUFFER_K}, from "
                         "src/modeling/buffer_correlogram.py")
     p.add_argument("--n-folds", type=int, default=5)
+    p.add_argument("--inner-frac", type=float, default=0.08,
+                   help="the MLP's early-stopping set per fold: about this share of the other "
+                        "folds' tracts outside the fold buffer, whole PUMAs")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-dir", type=Path, default=None,
                    help="default: data/processed/splits (or .../splits_dryrun with --dry-run)")
@@ -170,6 +246,13 @@ def main():
     filtered.loc[train.index, "cv_fold"] = train["puma_id"].map(fold_of_puma)
     filtered["cv_fold"] = filtered["cv_fold"].astype(int)
 
+    train = filtered[filtered["split"] == "train"]
+    roles = fold_roles(train, tree, ids, all_points, args.buffer_k, args.n_folds,
+                       args.inner_frac, args.seed)
+    for c in roles.columns:
+        filtered[c] = "out"
+        filtered.loc[roles.index, c] = roles[c]
+
     splits_path = out_dir / "splits.parquet"
     filtered.to_parquet(splits_path, index=False)
 
@@ -194,7 +277,21 @@ def main():
         "",
         "CV folds (training tracts only):",
         fold_counts.to_string(),
+        "",
+        f"Per-fold roles (fold buffer and early-stopping set, k = {args.buffer_k}, "
+        f"inner_frac = {args.inner_frac}):",
     ]
+    tr = filtered[filtered["split"] == "train"]
+    for f in range(args.n_folds):
+        vc = tr[f"fold{f}"].value_counts()
+        others = int((tr["cv_fold"] != f).sum())
+        ridge_fit = int(vc.get("fit", 0) + vc.get("stop", 0) + vc.get("stop_gap", 0))
+        lines.append(
+            f"  fold {f + 1}: val {vc.get('val', 0)}, gap {vc.get('gap', 0)}, stop "
+            f"{vc.get('stop', 0)} ({tr.loc[tr[f'fold{f}'] == 'stop', 'puma_id'].nunique()} PUMAs), "
+            f"stop_gap {vc.get('stop_gap', 0)}, fit {vc.get('fit', 0)}; the fold buffer drops "
+            f"{100 * vc.get('gap', 0) / max(others, 1):.1f}% of the other folds' tracts "
+            f"(ridge fits on {ridge_fit}, the MLP on {vc.get('fit', 0)})")
     report = "\n".join(lines) + "\n"
     (out_dir / "split_report.txt").write_text(report)
     print(report)

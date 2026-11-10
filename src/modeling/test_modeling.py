@@ -59,7 +59,7 @@ def scale_vector(w, gamma, edges):
     return s
 
 
-def direct_r2(X, Y, rows, folds, configs, alphas, edges):
+def direct_r2(X, Y, rows, folds, configs, alphas, edges, exclude=None):
     """For each fold, configuration, alpha and target: standardize with the mean and
     population SD of all the fold's training rows (constant dimension: SD 1), scale the
     chunks, fit ridge with an intercept on the training rows where the target is
@@ -69,7 +69,8 @@ def direct_r2(X, Y, rows, folds, configs, alphas, edges):
     sse_out = np.full_like(out, np.nan)
     sst_out = np.full((K, Y.shape[1]), np.nan)
     for f in range(K):
-        tr, va = rows[folds != f], rows[folds == f]
+        keep = (folds != f) if exclude is None else ((folds != f) & ~exclude[f])
+        tr, va = rows[keep], rows[folds == f]
         Xt = X[tr].astype(np.float64)
         mu, sd = Xt.mean(axis=0), Xt.std(axis=0)
         sd[sd == 0] = 1.0
@@ -153,6 +154,24 @@ def ridge_tests():
        "a constant validation fold has SST 0 but keeps its SSE",
        np.array_equal(np.isnan(cv["sse"]), np.isnan(ref_sse)) and rel < 1e-7 and sst_ok
        and cv["sst"][2, 9] == 0.0 and np.isfinite(cv["sse"][2, :, :, 9]).all())
+    # R1c: the fold buffer (D14): per-fold exclusions of other folds' rows, still exact
+    rng_ex = np.random.default_rng(7)
+    exclude = [(folds != f) & (rng_ex.uniform(size=len(pool)) < 0.15) for f in range(4)]
+    cve = R.cross_validate(X, Y, pool, folds, configs, log=lambda *_: None, exclude=exclude)
+    refe, _, _ = direct_r2(X, Y, pool, folds, configs, R.ALPHAS, EDGES_256, exclude=exclude)
+    bothe = np.isfinite(cve["r2"]) & np.isfinite(refe)
+    diffe = float(np.abs(cve["r2"][bothe] - refe[bothe]).max())
+    moved = float(np.nanmax(np.abs(cve["r2"] - R2)))
+    try:
+        R.cross_validate(X, Y, pool, folds, configs[:1], log=lambda *_: None,
+                         exclude=[folds == f for f in range(4)]); refused = False
+    except ValueError:
+        refused = True
+    ok(f"R1c with per-fold exclusions (the fold buffer) every R^2 still equals a direct solve "
+       f"without those rows (max difference {diffe:.1e}; the exclusions change R^2 by up to "
+       f"{moved:.2f}); excluding a fold's own rows is refused",
+       np.array_equal(np.isnan(cve["r2"]), np.isnan(refe)) and diffe < 1e-8 and moved > 1e-4
+       and refused, diffe)
     ok("R2 edge cases come out NaN where they must: one validation row (target 8, fold 0); "
        "constant validation target (target 9, fold 2)",
        np.isnan(R2[0, :, :, 8]).all() and np.isnan(R2[2, :, :, 9]).all()
@@ -308,9 +327,12 @@ def raises(fn, text):
     return False
 
 
-def write_split(rp: "Repo", path: Path, n_folds=5, n_held_out=3, n_buffer=2) -> Path:
+def write_split(rp: "Repo", path: Path, n_folds=5, n_held_out=3, n_buffer=2,
+                roles=True) -> Path:
     """A valid split file over rp's tracts (issue #34's format): a few held_out_puma, a
-    few buffer, the rest train in n_folds folds."""
+    few buffer, the rest train in n_folds folds; with roles, per-fold roles (D14) as
+    build_splits.py writes them: per fold a few gap tracts, an early-stopping set with a
+    couple of stop_gap tracts, the rest fit."""
     sp = rp.tracts[["GEOID"]].copy()
     sp["split"] = "train"
     sp.loc[sp.index[:n_held_out], "split"] = "held_out_puma"
@@ -318,8 +340,39 @@ def write_split(rp: "Repo", path: Path, n_folds=5, n_held_out=3, n_buffer=2) -> 
     sp["cv_fold"] = -1
     train_idx = sp.index[sp["split"] == "train"]
     sp.loc[train_idx, "cv_fold"] = np.arange(len(train_idx)) % n_folds
+    if roles:
+        tr = (sp["split"] == "train").to_numpy()
+        for f in range(n_folds):
+            r = np.where(tr, "fit", "out").astype(object)
+            r[tr & (sp["cv_fold"] == f).to_numpy()] = "val"
+            others = np.flatnonzero(tr & (sp["cv_fold"] != f).to_numpy())
+            n_stop = max(4, len(others) // 12)
+            r[others[:3]] = "gap"
+            r[others[3:3 + n_stop]] = "stop"
+            r[others[3 + n_stop:5 + n_stop]] = "stop_gap"
+            sp[f"fold{f}"] = r
     sp.to_parquet(path, index=False)
     return path
+
+
+def write_analysis(rp: "Repo", split_path: Path, pruned=("T2_002",), main_design="pruned",
+                   out=None) -> Path:
+    """A stand-in for analyze_targets.py's output for this split: targets.csv (prune,
+    weight_reliability, in_evaluation_set) and target_analysis_info.json."""
+    import hashlib
+    out = out or rp.root / "data" / "processed" / "target_analysis"
+    out.mkdir(parents=True, exist_ok=True)
+    v = pd.read_csv(rp.acs / "variables.csv")
+    ids = list(v.loc[v["is_target"].astype(str).str.lower() == "true", "variable_id"])
+    pr = [i in set(pruned) for i in ids]
+    pd.DataFrame({"variable_id": ids, "prune": pr,
+                  "weight_reliability": [0.2 if x else 0.9 for x in pr],
+                  "in_evaluation_set": [(not x) or main_design == "all" for x in pr]}
+                 ).to_csv(out / "targets.csv", index=False)
+    (out / "target_analysis_info.json").write_text(json.dumps(
+        {"dry_run": False, "main_design": main_design,
+         "sha256": {"split_file": hashlib.sha256(Path(split_path).read_bytes()).hexdigest()}}))
+    return out
 
 
 def data_tests(tmp: Path):
@@ -341,12 +394,14 @@ def data_tests(tmp: Path):
        and np.isnan(ds.Y[3, j["M_001"]]) and np.isclose(ds.Y[4, j["M_001"]], np.log(rp.tracts.loc[4, "M_001"]))
        and np.allclose(ds.Y[:, j["pop_density"]], np.log(rp.tracts["pop_density"]))
        and np.isnan(ds.Y[5:10, j["T2_002"]]).all())
-    ok("L3 U2 table weights: each table one unit, normalized (T1's two leaves share one)",
-       np.isclose(t["weight"].sum(), 1) and np.isclose(t.loc["T1_002", "weight"], 0.125)
-       and np.isclose(t.loc["M_001", "weight"], 0.25) and np.isclose(t.loc["pop_density", "weight"], 0.25)
-       and "T1_001" not in t.index)
-    uni = D.load_dataset(split_path, **P, weights="uniform", hash_inputs=False)
-    ok("L4 uniform weights", np.allclose(uni.targets["weight"], 0.2))
+    tab = D.load_dataset(split_path, **P, weights="table", hash_inputs=False)
+    tt = tab.targets.set_index("variable_id")
+    ok("L3 table weights (sensitivity check only): each table one unit, normalized (T1's two "
+       "leaves share one)",
+       np.isclose(tt["weight"].sum(), 1) and np.isclose(tt.loc["T1_002", "weight"], 0.125)
+       and np.isclose(tt.loc["M_001", "weight"], 0.25) and np.isclose(tt.loc["pop_density", "weight"], 0.25)
+       and "T1_001" not in tt.index)
+    ok("L4 the default weights are D12's: uniform", np.allclose(t["weight"], 0.2))
     fam = D.load_dataset(split_path, **P, exclude_families=["housing"], hash_inputs=False)
     ok("L5 excluding a family drops its targets and renormalizes the weights",
        set(fam.targets["family"]) == {"demographics", "economic"} and fam.Y.shape[1] == 3
@@ -394,6 +449,61 @@ def data_tests(tmp: Path):
     ]
     for label, path, text in cases:
         ok(f"L8 split file refused: {label}", raises(lambda: D.load_dataset(path, **P), text))
+
+    # per-fold roles (D14): loaded, validated
+    rows = ds.rows("train")
+    Rr = ds.fold_roles(rows)
+    fold_ok = all(((Rr[:, f] == "val") == (ds.tracts["cv_fold"].to_numpy()[rows] == f)).all()
+                  for f in range(Rr.shape[1]))
+    out_ok = (ds.tracts.loc[ds.tracts["role"] != "train", ds.fold_columns] == "out").all().all()
+    ok("L9 per-fold roles load with the split: 'val' exactly in a tract's own fold, 'out' "
+       "outside the training pool", ds.fold_columns == [f"fold{f}" for f in range(5)]
+       and fold_ok and out_ok and ds.info["fold_roles"])
+    rcases = [
+        ("a tract 'val' outside its own fold",
+         bad_split(lambda s: s.loc.__setitem__((s.index[20], "fold0" if s.loc[s.index[20], "cv_fold"] != 0
+                                                else "fold1"), "val"), "valwrong"), "disagree with cv_fold"),
+        ("a held-out tract with a role", bad_split(
+            lambda s: s.loc.__setitem__((s.index[0], "fold0"), "fit"), "heldrole"), "outside the training pool"),
+        ("an unknown role", bad_split(lambda s: s.loc.__setitem__((s.index[20], "fold3"), "buffer")
+                                      if s.loc[s.index[20], "cv_fold"] != 3 else None, "badrole"),
+         "unknown per-fold roles"),
+        ("a fold with no early-stopping tracts", bad_split(
+            lambda s: s.loc.__setitem__(s["fold2"] == "stop", "fold2") if False else
+            s.__setitem__("fold2", s["fold2"].replace("stop", "fit")), "nostop"), "no early-stopping"),
+    ]
+    for label, path, text in rcases:
+        ok(f"L9b split file refused: {label}", raises(lambda: D.load_dataset(path, **P), text))
+    plain = write_split(rp, tmp / "split_noroles.parquet", roles=False)
+    dsn = D.load_dataset(plain, **P, hash_inputs=False)
+    try:
+        dsn.fold_roles(dsn.rows("train")); refused_rows = False
+    except D.LoadError as e:
+        refused_rows = "rebuild it" in str(e)
+    ok("L9c a split without roles still loads (the correlogram needs none), but asking it for "
+       "per-fold rows is refused", refused_rows)
+
+    # evaluation-only headline targets (D15): a headline subtotal that isn't a training target
+    vv = pd.read_csv(P["variables_path"])
+    vv["is_headline"] = vv["variable_id"].eq("T1_002")
+    vv = pd.concat([vv, pd.DataFrame([dict(variable_id="T1_SUB", table="T1", family="demographics",
+                                           kind="rate", transform="rate", is_target=False,
+                                           is_headline=True)])], ignore_index=True)
+    vv.to_csv(tmp / "variables_hl.csv", index=False)
+    tt = rp.tracts.copy(); tt["T1_SUB"] = tt["T1_002"] * 0.5
+    tt.to_parquet(tmp / "acs_tracts_filtered.parquet", index=False)
+    (tmp / "BUILD_INFO.txt").write_text((rp.acs / "BUILD_INFO.txt").read_text())
+    dse = D.load_dataset(split_path, tracts_path=tmp / "acs_tracts_filtered.parquet",
+                         variables_path=tmp / "variables_hl.csv", cache_path=P["cache_path"],
+                         hash_inputs=False)
+    te = dse.targets.set_index("variable_id")
+    ok("L10 a headline subtotal loads as an evaluation-only target: is_training False, weight 0, "
+       "the training targets' weights still sum to 1; is_headline is carried",
+       "T1_SUB" in te.index and not te.loc["T1_SUB", "is_training"]
+       and te.loc["T1_SUB", "weight"] == 0 and np.isclose(te.loc[te["is_training"], "weight"].sum(), 1)
+       and te.loc["T1_SUB", "is_headline"] and te.loc["T1_002", "is_headline"]
+       and dse.info["n_eval_only_targets"] == 1 and dse.info["n_targets"] == 5
+       and np.allclose(dse.Y[:, list(te.index).index("T1_SUB")], tt["T1_SUB"]))
 
     # read-side guards
     (rp.acs / "BUILD_INFO.txt").rename(rp.acs / "BUILD_INFO.bak")
@@ -464,12 +574,28 @@ def data_tests(tmp: Path):
 # ---------------------------------------------------------------------------------------
 # run_ridge_baseline.py end to end
 # ---------------------------------------------------------------------------------------
+def _e2_inputs(rp, split_path, gaps=False):
+    """The ridge runner's inputs for split_path, rebuilt independently: X, the scored
+    targets (the evaluation set: T2_002 pruned), training rows and folds; or, with gaps,
+    the per-fold gap masks."""
+    P = rp.paths()
+    ds = D.load_dataset(split_path, **P, allow_incomplete_build=True, hash_inputs=False)
+    rows = ds.rows("train")
+    if gaps:
+        Rr = ds.fold_roles(rows)
+        return [Rr[:, f] == "gap" for f in range(Rr.shape[1])]
+    cols = [i for i, v in enumerate(ds.targets["variable_id"]) if v != "T2_002"]
+    return ds.X, ds.Y[:, cols], rows, ds.tracts["cv_fold"].to_numpy()[rows]
+
+
 def runner_tests(tmp: Path, rp: Repo):
     code = rp.root / "src" / "modeling"
     code.mkdir(parents=True)
-    for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py"):
+    for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "run_common.py",
+              "target_variants.py"):
         shutil.copy(HERE / f, code / f)
     split_path = write_split(rp, rp.root / "split.parquet")
+    write_analysis(rp, split_path)                      # T2_002 pruned; main design pruned
 
     def run(*argv):
         r = subprocess.run([sys.executable, "run_ridge_baseline.py", "--split-file", str(split_path),
@@ -499,12 +625,44 @@ def runner_tests(tmp: Path, rp: Repo):
                 and np.allclose(summ["r2_heldout_fold_selection"], recomputed)
                 and {"se_jackknife", "r2_mean_of_per_fold_r2"} <= set(summ.columns)
                 and info["data"]["settings_id"].startswith("abc123")
-                and len(pd.read_csv(a / "per_target.csv")) == 5)
-    ok("E2 a run writes labeled artifacts whose tables recompute from scores.npz", good, log)
+                and len(pd.read_csv(a / "per_target.csv")) == 4
+                and "T2_002" not in set(pd.read_csv(a / "per_target.csv")["variable_id"])
+                and info["fold_buffer"] is True and "fold buffer drops" in log)
+    ok("E2 a run writes labeled artifacts whose tables recompute from scores.npz; it scores "
+       "only the evaluation set (the pruned target is absent) and uses the fold buffer",
+       good, log)
 
     rc, log = run("--widths", "256", "--gammas", "1", "--cv", "random")
     ok("E3 --cv random runs over the same training pool",
        rc == 0 and len(list(runs.glob("*-ridge-random-*"))) == 1, log)
+    rc, log = run("--widths", "256", "--cv", "split-nobuffer")
+    nb = sorted(runs.glob("*-ridge-split-nobuffer-*/artifacts"))
+    differs = False
+    if rc == 0 and len(nb) == 1 and arts:
+        s_buf, s_nob = np.load(arts[0] / "scores.npz"), np.load(nb[0] / "scores.npz")
+        c_buf = [tuple(x) for x in s_buf["configs"]].index((256, 1))
+        direct = R.cross_validate(*_e2_inputs(rp, split_path), [(256, 1.0)], log=lambda *_: None,
+                                  exclude=_e2_inputs(rp, split_path, gaps=True))
+        differs = (not np.allclose(s_buf["SSE"][:, c_buf], s_nob["SSE"][:, 0], equal_nan=True)
+                   and np.allclose(s_buf["SSE"][:, c_buf], direct["sse"][:, 0], equal_nan=True,
+                                   rtol=1e-9))
+    ok("E3b --cv split-nobuffer runs the same folds without the fold buffer, labelled a "
+       "comparison; the default run's errors equal a direct fit that leaves the gap tracts out, "
+       "and differ from the no-buffer run's",
+       rc == 0 and len(nb) == 1 and differs
+       and json.loads((nb[0] / "run_info.json").read_text())["fold_buffer"] is False
+       and "NO fold buffer" in (nb[0] / "report.txt").read_text(), log)
+    old = write_split(rp, rp.root / "split_old.parquet", roles=False)
+    write_analysis(rp, old, out=rp.root / "ta_old")
+    rc1, log1 = run("--widths", "256", "--split-file", old, "--target-analysis", rp.root / "ta_old")
+    rc2, log2 = run("--widths", "256", "--target-analysis", rp.root / "no_analysis")
+    rc3, log3 = run("--widths", "256", "--target-analysis", rp.root / "no_analysis", "--all-targets")
+    dev = sorted(runs.glob("*-ridge-split-*/artifacts"))
+    ok("E3c refused: a split without per-fold roles (cv split), and a missing target analysis; "
+       "--all-targets scores all 5 training targets and says it's a development run",
+       rc1 != 0 and "no per-fold roles" in log1 and rc2 != 0 and "no target analysis" in log2
+       and rc3 == 0 and "DEVELOPMENT" in log3
+       and any(len(pd.read_csv(a / "per_target.csv")) == 5 for a in dev), log1 + log2 + log3)
 
     rc, log = run("--widths", "100")
     ok("E4 a width that isn't a MIND width stops the run", rc != 0 and "nested widths" in log, log)
@@ -650,12 +808,14 @@ def correlogram_runner_tests(tmp: Path, rp: Repo):
                            capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
-    rc, log = run("--dry-run", "--kmax", "20")
+    split_path = write_split(rp, rp.root / "split_cg.parquet")
+    sp_cg = pd.read_parquet(split_path)
+    rc, log = run("--dry-run", "--kmax", "20", "--split-file", split_path)
     ok("E6 buffer_correlogram --dry-run prints the plan and writes nothing",
        rc == 0 and "Dry run: nothing written" in log
        and set(runs.glob("*-buffer-k-*")) == before, log)
 
-    rc, log = run("--widths", "128,256", "--kmax", "20")
+    rc, log = run("--pool", "all", "--widths", "128,256", "--kmax", "20")
     new = sorted(set(runs.glob("*-buffer-k-all-*")) - before)
     good = rc == 0 and len(new) == 1
     if good:
@@ -664,32 +824,54 @@ def correlogram_runner_tests(tmp: Path, rp: Repo):
         rz = np.load(a / "oof_residuals.npz")
         cz = np.load(a / "correlogram.npz")
         info = json.loads((a / "run_info.json").read_text())
-        n_train = len(rp.tracts)                          # the default pool: every tract
+        n_train = len(rp.tracts)                          # --pool all: every tract
         rep = (a / "report.txt").read_text()
         good = (len(cg) == 20 and list(cg["rank"]) == list(range(1, 21))
                 and rz["residuals"].shape == (n_train, 5) and len(rz["geoid"]) == n_train
                 and np.allclose(cg["rho_weighted"], cz["curve"], equal_nan=True, rtol=1e-5)
                 and "Cutoff 0.1:" in rep and "Cutoff 0.05:" in rep and "Cutoff 0.2:" in rep
-                and "Pool: every filtered tract" in rep
+                and "held-out PUMAs INCLUDED" in rep and "NOT for choosing k" in rep
+                and "Not the decision run" in rep and "build_splits.py --buffer-k" not in rep
                 and info["chosen_config"] in ([128, 1.0], [256, 1.0])
                 and (cg["share_neighbors_in_pool"] <= 1).all()
                 and (cg["share_neighbors_in_pool"] < 1).any())     # the 2 excluded tracts
-    ok("E7 buffer_correlogram writes a correlogram over ranks 1..kmax, residuals for every "
-       "filtered tract (the default pool), and k at each cutoff", good, log)
+    ok("E7 --pool all writes a correlogram over ranks 1..kmax, residuals for every filtered "
+       "tract, k at each cutoff, and says it's not for choosing k", good, log)
 
-    split_path = write_split(rp, rp.root / "split_cg.parquet")
-    n_split_train = int((pd.read_parquet(split_path)["split"] == "train").sum())
-    rc, log = run("--split-file", split_path, "--widths", "256", "--kmax", "20")
-    new = sorted(set(runs.glob("*-buffer-k-file-*")) - before)
+    n_split_train = int((sp_cg["split"] == "train").sum())
+    rc, log = run("--pool", "train", "--split-file", split_path, "--widths", "256", "--kmax", "20")
+    new = sorted(set(runs.glob("*-buffer-k-train-*")) - before)
     good = rc == 0 and len(new) == 1
     if good:
         rz = np.load(new[0] / "artifacts" / "oof_residuals.npz")
         good = (len(rz["geoid"]) == n_split_train < len(rp.tracts)
                 and "Pool: training tracts of" in (new[0] / "artifacts" / "report.txt").read_text())
-    ok("E9 with --split-file the pool is that split's training tracts only", good, log)
+    ok("E9 --pool train: the pool is that split's training tracts only", good, log)
+
+    rc, log = run("--split-file", split_path, "--widths", "256", "--kmax", "20")
+    new = sorted(set(runs.glob("*-buffer-k-outside-*")) - before)
+    good = rc == 0 and len(new) == 1
+    if good:
+        a = new[0] / "artifacts"
+        rz = np.load(a / "oof_residuals.npz")
+        rep = (a / "report.txt").read_text()
+        info = json.loads((a / "run_info.json").read_text())
+        want = set(sp_cg.loc[sp_cg["split"] != "held_out_puma", "GEOID"])
+        held = set(sp_cg.loc[sp_cg["split"] == "held_out_puma", "GEOID"])
+        good = (set(rz["geoid"]) == want and not (set(rz["geoid"]) & held)
+                and "outside the held-out PUMAs" in rep and "uniform weights (D12)" in rep
+                and info["data"]["split"]["pool"] == "outside-held-out"
+                and info["data"]["split"]["split_sha256"] == D.sha256_file(split_path)
+                and ("build_splits.py --buffer-k" in rep or "none within" in rep))
+    ok("E10 the default pool, the one for choosing k: every tract outside the held-out PUMAs "
+       "(training + buffer), none held out, uniform weights, split recorded", good, log)
+    rc, log = run("--split-file", rp.root / "no_such_split.parquet", "--widths", "256",
+                  "--kmax", "20")
+    ok("E11 without a split file the default pool refuses to run (it can't tell test tracts "
+       "apart)", rc != 0 and "no split file" in log, log)
 
     (rp.acs / "acs_tracts_all.parquet").unlink()
-    rc, log = run("--widths", "256", "--kmax", "20")
+    rc, log = run("--split-file", split_path, "--widths", "256", "--kmax", "20")
     ok("E8 without the all-tracts file it stops (neighbor ranks must count every tract)",
        rc != 0 and "all-tracts" in log, log)
 
