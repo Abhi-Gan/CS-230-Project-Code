@@ -135,7 +135,8 @@ def main():
     allp = pd.read_parquet(args.all_tracts, columns=["GEOID", "lat", "lon"])
     allp["GEOID"] = allp["GEOID"].astype(str)
 
-    print(f"Pool: {'every filtered tract' if source == 'all' else args.split_file};  {len(rows):,} tracts in {args.random_folds} random "
+    print(f"Pool: {'every filtered tract' if source == 'all' else args.split_file}; "
+          f"{len(rows):,} tracts in {args.random_folds} random "
           f"folds (seed {args.seed}); {len(ds.targets)} targets ({args.weights} weights), "
           f"{len(patterns)} missingness patterns; configurations: "
           + ", ".join(f"w{wd}/g{g:g}" for wd, g in configs))
