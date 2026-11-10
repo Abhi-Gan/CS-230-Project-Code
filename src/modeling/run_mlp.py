@@ -15,31 +15,50 @@ Usage:
     python run_mlp.py --split-file ... --width 128
     python run_mlp.py --split-file ... --gamma 3 --lr 3e-4
 
+    # the main design (D12(b)): pruned training targets, as decided by analyze_targets.py
+    # for this split (or all of them under its fallback); the comparisons
+    python run_mlp.py --split-file ... --train-targets all
+    python run_mlp.py --split-file ... --train-targets reliability
+
     # fast iteration: point at build_small_subset.py + build_splits.py's small output
     python run_mlp.py --split-file ../../data/processed-small/splits/splits.parquet \
         --tracts ../../data/processed-small/ACS/acs_tracts_filtered.parquet \
         --cache ../../data/processed-small/mind_embeddings/mind_cache.npz --allow-incomplete-build
 
-For each fold f: train on the other folds' training-pool tracts (early stopping on whole
-training PUMAs held out from those; mlp.py), embed every training-pool tract with that
-model, fit ridge probes on the first m embedding dimensions using the other folds'
-tracts, and score fold f. Probes run at every m from 1 to 128 (D1), or the ladder only
+For each fold f, with the split file's roles for that fold (build_splits.py, D14): train
+on the "fit" tracts, stopping early on the "stop" tracts (whole PUMAs with their own
+buffer); embed every training-pool tract; fit ridge probes on the first m embedding
+dimensions using the other folds' tracts outside the fold buffer ("gap" tracts are never
+fit on); score fold f. Probes run at every m from 1 to 128 (D1), or the ladder only
 (--probe-widths ladder). Held-out-PUMA and buffer tracts are never trained on, embedded
 or scored.
 
+Targets (run_common.py, target_variants.py):
+    loss      --train-targets (D12(b)): "main" (default: the analysis's main design,
+              "pruned", or "all" under its fallback), or a comparison, "all" or
+              "reliability". Evaluation-only headline subtotals get loss weight 0 always.
+    scored    the evaluation set, the same in every variant: the kept training targets
+              plus the evaluation-only headline subtotals. Pruned targets are never scored.
+    report    --weights (default "uniform", D12): how the scored training targets are
+              averaged in the summary and the D6 metric; the headline variables also get
+              an equal-weight mean of their own. compare_runs.py compares variant runs
+              with D12's decision rule.
+
 Scores (as in run_ridge_baseline.py): each target's pooled R^2 over the folds, alpha per
 target chosen on the other folds (reported) or on all folds (optimistic, in brackets),
-means with the U2 weights, +- a jackknife over folds. The D6 metric is the area under
+means with the report weights, +- a jackknife over folds. The D6 metric is the area under
 the weighted-mean R^2 vs log2(m) curve over the ladder, divided by its length (so it is
 the curve's average height).
 
 Output, in data/runs/<run id>/ (run id: UTC time, "mlp", the split label, "w<width>g<gamma>",
-a random suffix):
+the training-target variant, a random suffix):
     artifacts/report.txt       the summary
     artifacts/summary.csv      one row per probe width m
     artifacts/per_target.csv   pooled R^2 per target at the ladder widths
     artifacts/scores.npz       SSE[fold, m, alpha, target], SST[fold, target], n_val,
-                               widths, alphas, target ids, weights, folds
+                               widths, alphas, target ids, eval_only and headline flags,
+                               weights (report), loss_weights, folds, run_folds (scored
+                               targets only)
     artifacts/training_log.csv per fold and epoch: training and inner losses, seconds
     artifacts/run_info.json    settings, per-fold training summary, provenance, versions
     checkpoints/fold<f>.weights.h5 and fold<f>_transforms.npz  each fold's model
@@ -61,24 +80,30 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import data as D  # noqa: E402
 import ridge_cp as R  # noqa: E402
+import run_common as C  # noqa: E402
 from run_ridge_baseline import git_commit, parse_list  # noqa: E402
 
 
 def d6_auc(widths, r2_by_width, ladder):
-    """Average height of the weighted-mean R^2 vs log2(m) curve over the ladder (D6)."""
+    """Average height of the weighted-mean R^2 vs log2(m) curve over the ladder (D6).
+    The trapezoid rule is written out: np.trapz is deprecated in NumPy 2 and
+    np.trapezoid doesn't exist before it."""
     pos = {m: i for i, m in enumerate(widths)}
     xs = np.log2(np.array(ladder, float))
     ys = np.array([r2_by_width[pos[m]] for m in ladder], float)
     if not np.isfinite(ys).all():
         return float("nan")
-    return float(np.trapz(ys, xs) / (xs[-1] - xs[0])) if len(xs) > 1 else float(ys[0])
+    if len(xs) == 1:
+        return float(ys[0])
+    area = float(np.sum((ys[1:] + ys[:-1]) / 2 * np.diff(xs)))
+    return area / float(xs[-1] - xs[0])
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--split-file", type=Path, required=True,
-                   help="C4 split file (build_splits.py; see data.py for format)")
+                   help="C4 split file (build_splits.py, with per-fold roles; see data.py)")
     p.add_argument("--folds", help="comma-separated folds to run (default all; a partial run "
                                    "can't do held-out-fold alpha selection and says so)")
     p.add_argument("--width", type=int, default=3072, help="MIND input width (a nested width)")
@@ -91,11 +116,11 @@ def main():
     p.add_argument("--batch-size", type=int, default=512)
     p.add_argument("--max-epochs", type=int, default=100)
     p.add_argument("--patience", type=int, default=10)
-    p.add_argument("--inner-frac", type=float, default=0.08,
-                   help="share of the training tracts (whole PUMAs) for early stopping")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0,
+                   help="initialization and batch order (the early-stopping sets are the split file's)")
     p.add_argument("--probe-widths", choices=["all", "ladder"], default="all")
-    p.add_argument("--weights", choices=["table", "uniform"], default="table")
+    p.add_argument("--weights", choices=["uniform", "table"], default="uniform",
+                   help="report weights (D12: uniform); the loss weights come from --train-targets")
     p.add_argument("--exclude-family", action="append", default=[])
     p.add_argument("--tracts", type=Path, default=D.DEFAULT_TRACTS)
     p.add_argument("--variables", type=Path, default=D.DEFAULT_VARIABLES)
@@ -106,6 +131,7 @@ def main():
     p.add_argument("--out-root", type=Path, default=D.REPO_ROOT / "data" / "runs")
     p.add_argument("--dry-run", action="store_true",
                    help="time 30 training steps and estimate the run; write nothing")
+    C.add_target_args(p, default_variant="main")
     args = p.parse_args()
 
     R.chunk_edges(args.width)  # a MIND nested width
@@ -126,23 +152,30 @@ def main():
     if not (ds.tracts["role"].to_numpy()[rows] == "train").all():
         sys.exit("internal error: non-train tracts in the training pool; nothing was run")
     folds = ds.tracts["cv_fold"].to_numpy()[rows]
-    pumas = ds.tracts["puma_id"].to_numpy()
-    K = int(folds.max()) + 1
+    fs = C.fold_setup(ds, rows)
+    K = fs["K"]
     run_folds = parse_list(args.folds, int) or list(range(K))
     if any(f not in range(K) for f in run_folds):
         sys.exit(f"--folds must be within 0..{K - 1}")
-    u = ds.targets["weight"].to_numpy()
+    tset = C.target_setup(ds, args, variant=args.train_targets)
+    u, cols = tset["u"], tset["cols"]                   # loss weights (all loaded targets)
+    tg = ds.targets.iloc[cols].reset_index(drop=True)   # the scored targets
+    w_rep = tset["weights"]   # report weights over the scored training targets; 0 if evaluation-only
+    is_tr = tg["is_training"].to_numpy(bool)
+    n_loss = int((u > 0).sum())
     widths = list(range(1, args.dim + 1)) if args.probe_widths == "all" else list(ladder)
     probe_cfg = [(m, 1.0) for m in widths]
     settings = dict(width=args.width, gamma=args.gamma, scale_fn=R.chunk_scale, hidden=hidden,
                     dim=args.dim, ladder=ladder, dropout=args.dropout, lr=args.lr,
                     weight_decay=args.weight_decay, batch_size=args.batch_size,
-                    max_epochs=args.max_epochs, patience=args.patience,
-                    inner_frac=args.inner_frac, seed=args.seed)
+                    max_epochs=args.max_epochs, patience=args.patience, seed=args.seed)
+    puma = ds.tracts["puma_id"].astype(str).to_numpy()[rows]
 
-    print(f"Split: {args.split_file}; "
-          f"{len(rows):,} training-pool tracts in {K} PUMA-grouped folds; "
-          f"{len(ds.targets)} targets ({args.weights} weights)")
+    print(f"Split: {args.split_file}; {len(rows):,} training-pool tracts in {K} PUMA-grouped "
+          "folds with fold buffers")
+    print(f"Targets: {tset['label']}")
+    print(f"Training targets: {tset['variant']} (asked for {args.train_targets}); {n_loss} of "
+          f"{len(u)} loaded targets with loss weight > 0; {len(cols)} scored")
     print(f"Model: MIND width {args.width}, gamma {args.gamma:g} -> hidden {hidden} -> "
           f"embedding {args.dim}; heads at {list(ladder)}; AdamW lr {args.lr:g}, weight "
           f"decay {args.weight_decay:g}, batch {args.batch_size}, dropout {args.dropout:g}")
@@ -150,14 +183,14 @@ def main():
           + ", ".join(d.device_type for d in tf.config.list_physical_devices()))
 
     if args.dry_run:
-        tr_rows = rows[folds != run_folds[0]]
+        f0 = run_folds[0]
+        fit, stop = rows[fs["mlp_fit"][f0]], rows[fs["mlp_stop"][f0]]
         t0 = time.time()
-        timing = dict(settings, max_epochs=1)
-        model, _, hist = M.train_fold(ds.X, ds.Y, u, tr_rows, pumas[tr_rows], **timing,
-                                      max_steps=30, log=lambda *_: None)
+        model, _, _ = M.train_fold(ds.X, ds.Y, u, fit, stop, **dict(settings, max_epochs=1),
+                                   max_steps=30, log=lambda *_: None)
         per_step = (time.time() - t0) / 30
         n_params = int(sum(np.prod(v.shape) for v in model.trainable_variables))
-        steps = int(np.ceil(len(tr_rows) * (1 - args.inner_frac) / args.batch_size))
+        steps = int(np.ceil(len(fit) / args.batch_size))
         print(f"{n_params:,} parameters. About {per_step * steps:.0f}s per epoch here "
               f"(first steps include setup, so this errs high); early stopping usually ends "
               f"well before --max-epochs {args.max_epochs}. At 40 epochs: ~"
@@ -166,32 +199,34 @@ def main():
         return
 
     run_id = (datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-mlp-split"
-              + f"-w{args.width}g{args.gamma:g}-" + uuid.uuid4().hex[:6])
+              + f"-w{args.width}g{args.gamma:g}-{tset['variant']}-" + uuid.uuid4().hex[:6])
     out, ckpt = args.out_root / run_id / "artifacts", args.out_root / run_id / "checkpoints"
     out.mkdir(parents=True); ckpt.mkdir()
 
-    V = ds.Y.shape[1]
+    V = len(cols)
     SSE = np.full((K, len(widths), len(R.ALPHAS), V), np.nan)
     SST = np.full((K, V), np.nan)
     n_val = np.zeros((K, V), dtype=int)
-    Yp = ds.Y[rows]
+    Yp = ds.Y[rows][:, cols]
     log_rows, fold_info = [], []
     t_start = time.time()
     for f in run_folds:
-        print(f"\nFold {f}: training on {int((folds != f).sum()):,} tracts", flush=True)
-        tr_rows = rows[folds != f]
-        model, tf_, hist = M.train_fold(ds.X, ds.Y, u, tr_rows, pumas[tr_rows], **settings)
+        fit, stop = rows[fs["mlp_fit"][f]], rows[fs["mlp_stop"][f]]
+        print(f"\nFold {f}: fitting on {len(fit):,} tracts, early stopping on {len(stop):,} "
+              f"({int(fs['gap'][f].sum()):,} in the fold buffer, never used)", flush=True)
+        model, tf_, hist = M.train_fold(ds.X, ds.Y, u, fit, stop, **settings)
         model.save_weights(str(ckpt / f"fold{f}.weights.h5"))
         np.savez(ckpt / f"fold{f}_transforms.npz",
                  **{k: v for k, v in tf_.items() if isinstance(v, np.ndarray)})
         Z = M.embed(model, ds.X, rows, tf_)  # training-pool tracts only
         cvf = R.cross_validate(Z, Yp, np.arange(len(rows)), folds, probe_cfg, plain=True,
-                               only_fold=f, log=lambda *_: None)
+                               only_fold=f, exclude=fs["gap"], log=lambda *_: None)
         SSE[f], SST[f], n_val[f] = cvf["sse"][f], cvf["sst"][f], cvf["n_val"][f]
         log_rows += [{"fold": f, **h} for h in hist]
         fold_info.append({"fold": f, "epochs": len(hist), "best_epoch": tf_["best_epoch"],
                           "best_inner_loss": tf_["best_inner_loss"], "n_fit": tf_["n_fit"],
-                          "n_inner": tf_["n_inner"], "inner_pumas": tf_["inner_pumas"],
+                          "n_stop": tf_["n_stop"], "n_gap": int(fs["gap"][f].sum()),
+                          "stop_pumas": sorted(set(puma[fs["mlp_stop"][f]].tolist())),
                           "seconds": round(sum(h["seconds"] for h in hist), 1)})
         print(f"  fold {f}: {len(hist)} epochs (best {tf_['best_epoch']}), "
               f"{fold_info[-1]['seconds']:.0f}s; probes scored", flush=True)
@@ -201,18 +236,21 @@ def main():
     summ = []
     for i, m in enumerate(widths):
         summ.append({"m": m,
-                     "r2_heldout_fold_selection": R.weighted_mean(sel["r2_heldout_fold"][i], u),
+                     "r2_heldout_fold_selection": R.weighted_mean(sel["r2_heldout_fold"][i], w_rep),
                      "se_jackknife": R.jackknife_se(sel["heldout_sse"][:, i][run_folds],
-                                                    sel["heldout_sst"][:, i][run_folds], u),
-                     "r2_all_fold_selection": R.weighted_mean(sel["r2_all_folds"][i], u),
-                     "n_targets_scored": int(np.isfinite(sel["r2_heldout_fold"][i]).sum())})
+                                                    sel["heldout_sst"][:, i][run_folds], w_rep),
+                     "r2_all_fold_selection": R.weighted_mean(sel["r2_all_folds"][i], w_rep),
+                     "r2_headline_mean": C.headline_mean(
+                         sel["r2_all_folds" if partial else "r2_heldout_fold"][i], tset),
+                     "n_targets_scored": int(np.isfinite(sel["r2_heldout_fold"][i][is_tr]).sum())})
     key = "r2_all_fold_selection" if partial else "r2_heldout_fold_selection"
     per_key = "r2_all_folds" if partial else "r2_heldout_fold"  # the matching per-target array
     auc = d6_auc(widths, [s[key] for s in summ], ladder)
 
     np.savez(out / "scores.npz", SSE=SSE, SST=SST, n_val=n_val, widths=np.array(widths),
-             alphas=R.ALPHAS, target_ids=ds.targets["variable_id"].to_numpy(dtype=str),
-             weights=u, folds=folds, run_folds=np.array(run_folds))
+             alphas=R.ALPHAS, target_ids=tset["ids"], eval_only=tset["eval_only"],
+             headline=tset["headline"], weights=w_rep, loss_weights=u[cols], folds=folds,
+             run_folds=np.array(run_folds))
     with open(out / "summary.csv", "w", newline="") as fh:
         wr = csv.DictWriter(fh, fieldnames=list(summ[0])); wr.writeheader(); wr.writerows(summ)
     with open(out / "training_log.csv", "w", newline="") as fh:
@@ -220,9 +258,11 @@ def main():
     pos = {m: i for i, m in enumerate(widths)}
     with open(out / "per_target.csv", "w", newline="") as fh:
         wr = csv.writer(fh)
-        wr.writerow(["variable_id", "table", "family", "weight"] + [f"r2_m{m}" for m in ladder])
-        for v, row in ds.targets.iterrows():
-            wr.writerow([row["variable_id"], row["table"], row["family"], f"{row['weight']:.6g}"]
+        wr.writerow(["variable_id", "table", "family", "weight", "loss_weight", "eval_only",
+                     "headline"] + [f"r2_m{m}" for m in ladder])
+        for v, row in tg.iterrows():
+            wr.writerow([row["variable_id"], row["table"], row["family"], f"{w_rep[v]:.6g}",
+                         f"{u[cols][v]:.6g}", not row["is_training"], bool(row["is_headline"])]
                         + [f"{sel[per_key][pos[m], v]:.6g}" for m in ladder])
 
     import pandas as pd
@@ -230,6 +270,10 @@ def main():
     info = {"run_id": run_id, "command": sys.argv, "settings": {k: v for k, v in settings.items()
                                                                  if k != "scale_fn"},
             "probe_widths": args.probe_widths, "folds_run": run_folds, "partial": partial,
+            "train_targets": tset["variant"], "train_targets_requested": args.train_targets,
+            "report_weights": args.weights, "n_targets_in_loss": n_loss,
+            "n_targets_scored": int(len(cols)), "targets": tset["label"],
+            "target_analysis": tset["provenance"], "fold_buffer": True,
             "d6_auc": auc, "folds": fold_info, "git_commit": git_commit(),
             "versions": {"tensorflow": tf.__version__, "keras": keras.__version__,
                          "numpy": np.__version__, "pandas": pd.__version__,
@@ -241,29 +285,36 @@ def main():
                  if partial else "held-out-fold selection, +- jackknife SE; all-fold in brackets")
     lines = [f"Matryoshka MLP (mlp.py): {run_id}",
              f"Split: {args.split_file}; folds run: {run_folds}"
-             + ("  [PARTIAL]" if partial else ""),
+             + ("  [PARTIAL]" if partial else "") + "; PUMA-grouped folds with fold buffers (D14)",
              f"Input: MIND width {args.width}, gamma {args.gamma:g}; hidden {hidden}; embedding "
              f"{args.dim}; lr {args.lr:g}, weight decay {args.weight_decay:g}, batch "
              f"{args.batch_size}, dropout {args.dropout:g}, seed {args.seed}",
-             "", f"Probe R^2 by prefix size m (weighted mean pooled R^2; {sel_label}):"]
+             f"Training targets: {tset['variant']} ({n_loss} targets with loss weight > 0)",
+             f"Scored: {tset['label']}; report weights {args.weights}",
+             "", f"Probe R^2 by prefix size m (weighted mean pooled R^2 over the scored training "
+                 f"targets; {sel_label}; equal-weight headline mean last):"]
     for m in ladder:
         s = summ[pos[m]]
         lines.append(f"  m {m:>3}: {s[key]:.4f}"
                      + ("" if partial else f" +- {s['se_jackknife']:.4f} "
                                            f"[{s['r2_all_fold_selection']:.4f}]")
-                     + f"  ({s['n_targets_scored']} targets)")
+                     + f"  ({s['n_targets_scored']} targets)"
+                     + (f"; headline {s['r2_headline_mean']:.4f}"
+                        if np.isfinite(s["r2_headline_mean"]) else ""))
     lines.append(f"D6 metric (average of the curve over log2 m, ladder): {auc:.4f}")
-    fam = ds.targets["family"].to_numpy()
+    fam = tg["family"].to_numpy()
     full = pos[args.dim]
-    lines += ["", f"By family at m = {args.dim}:"]
-    for fm in sorted(set(fam)):
-        msk = fam == fm
+    lines += ["", f"By family at m = {args.dim} (scored training targets):"]
+    for fm in sorted(set(fam[is_tr])):
+        msk = (fam == fm) & is_tr
         vals = sel[per_key][full][msk]
-        lines.append(f"  {fm}: {R.weighted_mean(vals, u[msk]):.4f} ({int(msk.sum())} targets)")
-    lines += ["", "Training (early stopping on held-out training PUMAs):"]
+        lines.append(f"  {fm}: {R.weighted_mean(vals, w_rep[msk]):.4f} ({int(msk.sum())} targets)")
+    lines += ["", "Training (fit / early-stopping sets from the split file):"]
     for fi in fold_info:
         lines.append(f"  fold {fi['fold']}: {fi['epochs']} epochs, best {fi['best_epoch']}, "
-                     f"{fi['seconds']:.0f}s; inner PUMAs {fi['inner_pumas']}")
+                     f"{fi['seconds']:.0f}s; fit {fi['n_fit']:,}, early stopping "
+                     f"{fi['n_stop']:,} tracts in {len(fi['stop_pumas'])} PUMAs, fold buffer "
+                     f"{fi['n_gap']:,} (listed in run_info.json)")
     lines += ["", f"Artifacts: {out}"]
     text = "\n".join(lines)
     (out / "report.txt").write_text(text + "\n")

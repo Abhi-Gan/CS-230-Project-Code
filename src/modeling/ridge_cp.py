@@ -103,6 +103,16 @@ def _sums(X, rows, Y0=None, chunk=4096):
     return n, s, G, XY, sy, syy
 
 
+def _minmax(X, rows, chunk=8192):
+    """Feature minimum and maximum over rows, in row chunks (float64)."""
+    lo = np.full(X.shape[1], np.inf)
+    hi = np.full(X.shape[1], -np.inf)
+    for a in range(0, len(rows), chunk):
+        x = X[rows[a:a + chunk]].astype(np.float64)
+        lo, hi = np.minimum(lo, x.min(axis=0)), np.maximum(hi, x.max(axis=0))
+    return lo, hi
+
+
 def fold_sd(n, s, G, xmin, xmax):
     """Population SD of each feature over a fold's training rows, from their sums. A
     feature is constant exactly when its maximum equals its minimum; it gets SD 1 (its
@@ -119,12 +129,18 @@ def fold_sd(n, s, G, xmin, xmax):
 
 
 def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.ndarray,
-                   configs, alphas=ALPHAS, log=print, plain: bool = False, only_fold=None):
+                   configs, alphas=ALPHAS, log=print, plain: bool = False, only_fold=None,
+                   exclude=None):
     """Exact K-fold ridge CV. X: N x d (any float dtype); Y: N x V with NaN = missing;
     rows: the training-pool rows to use; folds: fold id (0..K-1) for each of those rows.
     plain=True: inputs that aren't MIND (e.g. an MLP embedding, for U5's probes): any
     widths up to X's width, no chunk scaling (gamma must be 1). only_fold=f: fit on the
     other folds and score only fold f (the other folds' outputs stay NaN).
+    exclude: optional list of K boolean arrays over rows' positions; exclude[f] marks
+    training-pool tracts never fit on when validating fold f (D14's fold buffer: other
+    folds' tracts among the k nearest of a fold-f tract). Their sums are subtracted, so
+    the fit is still exact; feature SDs and the constant-feature check use exactly the
+    rows fit on.
     Returns a dict of arrays:
         sse    (K, n_configs, n_alphas, V)  squared error on each validation fold
         sst    (K, V)  variance around each validation fold's own mean (>= 0)
@@ -146,6 +162,12 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
     Yp = Y[rows]
     Y0 = np.where(np.isnan(Yp), 0.0, Yp)
     patterns = missingness_patterns(Yp)
+    if exclude is not None:
+        exclude = [np.asarray(e, bool) for e in exclude]
+        if len(exclude) != K or any(e.shape != (len(rows),) for e in exclude):
+            raise ValueError(f"exclude must be {K} boolean arrays over the {len(rows)} rows")
+        if any((e & (folds == f)).any() for f, e in enumerate(exclude)):
+            raise ValueError("exclude[f] may not contain fold f's own (validation) rows")
     log(f"{len(rows):,} training-pool tracts, {K} folds, {V} targets in {len(patterns)} "
         f"missingness patterns, {len(configs)} configurations, {len(alphas)} alphas")
 
@@ -169,11 +191,20 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
         nf, sf, Gf, XYf, syf, syyf = stats[f]
         bn, bs, bG = tot[0] - nf, tot[1] - sf, tot[2] - Gf
         bXY, bsy = tot[3] - XYf, tot[4] - syf
-        sd = fold_sd(bn, bs, bG, np.delete(fmin, f, axis=0).min(axis=0),
-                     np.delete(fmax, f, axis=0).max(axis=0))
+        ex = exclude[f] if exclude is not None else np.zeros(len(rows), bool)
+        if ex.any():                                   # the fold buffer: subtract its sums
+            exr = np.flatnonzero(ex)
+            ne, se_, Ge, XYe, sye, _ = _sums(X, rows[exr], Y0[exr])
+            bn, bs, bG, bXY, bsy = bn - ne, bs - se_, bG - Ge, bXY - XYe, bsy - sye
+            fit_pos = np.flatnonzero((fold_of != f) & ~ex)
+            xmin, xmax = _minmax(X, rows[fit_pos])
+        else:
+            xmin = np.delete(fmin, f, axis=0).min(axis=0)
+            xmax = np.delete(fmax, f, axis=0).max(axis=0)
+        sd = fold_sd(bn, bs, bG, xmin, xmax)
         Dinv = 1.0 / sd
         for T, miss in patterns:
-            m_tr = miss[fold_of[miss] != f]
+            m_tr = miss[(fold_of[miss] != f) & ~ex[miss]]
             m_va = miss[fold_of[miss] == f]
             n_mt, s_mt, G_mt, _, _, _ = _sums(X, rows[m_tr])
             n_mv, s_mv, G_mv, _, _, _ = _sums(X, rows[m_va])

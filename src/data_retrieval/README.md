@@ -27,10 +27,13 @@ Run order:
 4. (optional) `check_cb_tracts.py` — validates the cartographic boundary file joins
    to the tract files. First download it into `data/raw/ref/` from
    www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_tract_500k.zip
-5. `select_variables.py` — see Headline-variable selection, below.
-
-`build_splits.py` builds the held-out-PUMA + buffer test set and PUMA-grouped CV folds
-(C4, issue #34); see `src/modeling/README.md`.
+5. `build_splits.py` — held-out PUMAs and their buffer (the test set), PUMA-grouped CV
+   folds, and per fold the fold buffer and the MLP's early-stopping set (C4, D14).
+   `check_splits.py` checks the result (read-only).
+6. `analyze_targets.py` — the training-target analysis (no models): pruning flags, the
+   main design and the evaluation set (D12), Moran's I (D16), the family check (D13).
+   See Training-target analysis, below. Runs before selection and every model run.
+7. `select_variables.py --split-file ...` — see Headline-variable selection, below.
 
 `acs_slice.py` is the one-state engine `acs_national.py` calls. Run on its own (for a
 quick test of one state), it writes to `data/scratch/acs_slice/` and refuses
@@ -114,33 +117,64 @@ Tests: `python test_mind_cache.py` checks both scripts end to end with a small s
 model that has MIND's interface (offline, about a minute; needs `onnx` for the stand-in,
 which isn't in `requirements.txt`, and skips the build tests without it).
 
-## Held-out PUMAs, buffer and CV folds (C4)
+## Held-out PUMAs, buffer, CV folds and fold buffers (C4, D14)
 
     python build_splits.py --dry-run
-    python build_splits.py
+    python build_splits.py            # k = 8 (TUNED_BUFFER_K), 5 folds, seed 0
+    python check_splits.py            # read-only checks of the result
 
 Replaced the earlier locked-test-states design (issue #4) after a preliminary ridge
-baseline showed poor generalization to held-out states; see `src/modeling/README.md`
-and `docs/design-decisions.md` for the current design and `build_splits.py`'s own
-docstring for the details (held-out PUMAs + a nearest-neighbor buffer as the evaluation
-set, PUMA-grouped CV folds over what's left).
+baseline showed poor generalization to held-out states. About 10% of PUMAs are held out
+as the test set, and each held-out tract's 8 nearest tracts (of all tracts) are dropped
+from training. The remaining training tracts form five PUMA-grouped CV folds. For each
+fold, the split file also gives every training tract a role (columns fold0..fold4): val,
+gap (the fold buffer: other folds' tracts among the 8 nearest of a fold-f tract, never fit
+on when validating fold f), stop (the MLP's early-stopping set: whole PUMAs, about 8%),
+stop_gap (that set's buffer; the MLP doesn't fit on it, ridge does) and fit. So tuning
+faces the same gap as the test. The held-out PUMAs don't depend on k; the folds do. Every
+training run refuses a split without these roles, so rebuild older splits.
+`check_splits.py` confirms no held-out or validation tract has a training neighbor among
+its 8 nearest, and reports what the fold buffers cost. Tests: `python test_splits.py`.
 
-## Headline-variable selection (U1)
+## Training-target analysis (D12, D13, D16)
 
-`select_variables.py` applies the U1 rules to the non-test states and writes
+    python analyze_targets.py --dry-run   # code test: target_analysis_dryrun/, DO NOT USE
+    python analyze_targets.py             # after the split, before selection and runs
+
+No models; training tracts only. Writes `data/processed/target_analysis/`: each target's
+reliability (U1's statistic), rarity and pruning flag; the main design (pruned, or all
+targets if fewer than D = 128 would remain) and the evaluation set (the kept targets;
+pruned targets are never scored); each variant's loss weights (read by
+`src/modeling/target_variants.py`, which refuses another split's analysis); Moran's I for
+every target; targets left per family rotation; each table's share of the loss under each
+variant; and the family robustness check (tables clustered by the RV coefficient,
+compared with Option B by the adjusted Rand index against a permutation reference).
+About 15 s and 2 GB at full scale. The rules and how to read the results are fixed in
+`docs/design-decisions.md` before any run. Tests: `python test_target_analysis.py`.
+
+## Headline-variable selection (U1, D15)
+
+`select_variables.py` applies the rules to training tracts only (split `train` in the
+split file; held-out PUMAs and buffers never enter) and writes
 `data/processed/selection/` (`candidates.csv`, `headline_variables.csv`,
-`selection_report.txt`). Requires `scipy`.
+`selection_report.txt`). Requires `scipy` and the target analysis for the same split.
 
-    # final run, after test states and families are locked and the files rebuilt
-    python select_variables.py --test-states <FIPS list or file> --write-variables
+    # final run, after the national build (Option B), the split and analyze_targets.py
+    python select_variables.py --split-file ../../data/processed/splits/splits.parquet --write-variables
 
     # code test only: results go to data/processed/selection_dryrun/ and must not be used
-    python select_variables.py --dry-run --only-states 06,48 --test-states 48
+    python select_variables.py --dry-run --only-states 06,48 --split-file ../../data/processed/splits/splits.parquet
 
-Rules, in order (all are command-line options): missingness <= 5%; reliability
->= 0.7; within-family clustering at |Spearman rho| >= 0.8, keeping the most reliable;
-Moran's I with 8 nearest neighbors, tertiles over survivors; 7 picks per family,
-round-robin across tertiles, at most 2 per table, never a subtotal with one of its
-own cells. Ties break by variable ID, so reruns give identical results. The reasons
-for each choice are in U1 of the unaddressed-decisions notes.
-
+Rules, in order (all command-line options): 0, drop training targets the D12 rule prunes;
+1, missingness <= 5%, where a median's coded tracts (reported only as "3,500+"-style
+bounds, with no SE) count as missing; 2, reliability >= 0.7; 3, within-family clustering
+at |Spearman rho| >= 0.8, keeping the most reliable; 4, Moran's I with 8 nearest
+neighbors, thirds over survivors, each family picking round-robin across the thirds, low
+first; 5, 6 picks per family (18 in all), breadth-first across tables, at most 2 per
+table, never a subtotal with one of its own cells. Reliability and Moran's I use the log
+scale for medians and density (fixed 11/2026: before, they were computed on the raw scale
+by mistake). Ties break by variable ID, so reruns give identical results. It refuses a
+split that doesn't give every filtered tract a role, and a target analysis from another
+split. `--test-states` (the retired locked-states design) is kept only for old dry runs.
+Headline subtotals aren't training targets; the models score them as evaluation-only
+targets (D15). The reasons for each choice are in D15 of `docs/design-decisions.md`.

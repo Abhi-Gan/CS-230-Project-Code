@@ -6,10 +6,13 @@ as GitHub issues (see "Unaddressed decisions" references below), not in this fil
 
 **Global rule.** Every model and design choice below uses only training tracts
 (outside the held-out PUMAs and their buffers, see U4), validation folds (PUMA-grouped
-cross-validation, see U3) and training-family targets. The held-out PUMAs and the
-held-out variable family are used once, at the end. Variable selection (U1) is the one
+cross-validation with fold buffers, see U3 and D14) and training-family targets. The
+held-out PUMAs and the held-out variable family are used once, at the end (the family
+split is deferred, D17, so for now every family trains). Pruned targets (D12) are never
+trained on or scored, in validation or test. Variable selection (U1) is the one
 step that uses every family, and it uses only data properties on training tracts, never
-model results. These rules are fixed before any experiment is run. Decisions not yet
+model results. The buffer size k (D14) is the one step that also uses buffer tracts,
+because the buffer itself depends on k; it never uses the held-out PUMAs. These rules are fixed before any experiment is run. Decisions not yet
 made are tracked as GitHub issues (U1-U6).
 
 ## Summary
@@ -24,10 +27,15 @@ made are tracked as GitHub issues (U1-U6).
 | D6 Input selection | 1-SE rule within two families, on PUMA-grouped validation |
 | D7 Input regularization | Chunk rescaling by $\gamma^{-j/2}$ + AdamW; $\gamma$ sweep always run |
 | D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$ |
-| D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test) |
+| D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split |
 | D10 Point per tract | 2020 population-weighted centroid; switch only on evidence |
-| D11 Staging | Time one run; tune sequentially on one rotation |
-| D12 Loss weighting | Uniform across targets; uncertainty weighting deferred |
+| D11 Staging | Time one run; tune sequentially with all families trained (D17) |
+| D12 Loss weighting | Uniform across targets; main design trains on the pruned targets (comparisons: all 389, reliability-weighted); pruned targets never scored; inverse-variance deferred |
+| D13 Target families | Option B: the ACS Data Profiles; data-driven clustering as a robustness check only |
+| D14 Buffer size k (U4) | Residual correlogram, cutoff 0.1, on every tract outside the held-out PUMAs; k = 8; the same buffer around every CV fold and early-stopping set |
+| D15 Headline variables (U1) | 18 (6 per family) by fixed rules: missingness incl. coded medians, reliability, redundancy, Moran's I thirds, breadth-first tables; subtotals scored as evaluation-only targets |
+| D16 Dimensions vs. smoothness | Dims-to-90% against Moran's I over the kept training targets; Spearman, partial on reliability, tables resampled |
+| D17 Family split | Deferred: every family trains; added later as supplementary results |
 
 ## A. Output embedding
 
@@ -57,6 +65,10 @@ made are tracked as GitHub issues (U1-U6).
   least 181 remain in any family rotation, so 128 is below $V$ everywhere. 64 risks
   cutting real signal before we have measured anything. 128 is also above the likely
   predictable rank (ACS variables are highly collinear).
+- **Recheck under Option B (D13) and pruning (D12):** the per-rotation counts above were
+  computed under the provisional families. With the family split deferred (D17), the
+  model trains on every family's kept targets; `analyze_targets.py` reports the count,
+  and the main design falls back to all targets if it is below $D$ (D12(b)).
 - **Revisit if:** the predict-then-compress validation curve (D3) is still rising at
   $m = 128$ -> raise $D$, but not above the smallest per-rotation target count (181
   under the current families), since prefixes beyond $V$ are unconstrained. Not
@@ -177,7 +189,8 @@ made are tracked as GitHub issues (U1-U6).
   beats chunked-penalty ridge on full MIND and tuned IDW on the primary metric: mean
   $R^2$ over each rotation's training-family headline variables, averaged over the
   three family rotations (held-out-family results belong to the variable-transfer
-  analysis). "Beats" requires both:
+  analysis). While the family split is deferred (D17), the primary metric is the
+  equal-weight mean $R^2$ over all 18 headline variables (D15). "Beats" requires both:
   - a paired spatial-block bootstrap: resample PUMA blocks, recompute both models'
     metric on each resample, and the 95% interval of the difference excludes zero
   - the same metric, computed by Census region over the held-out PUMAs, favors our
@@ -224,8 +237,10 @@ made are tracked as GitHub issues (U1-U6).
   tuning.
 - **Chosen:**
   1. Time one run first.
-  2. Tune sequentially on one family rotation (named with the family assignments), one
-     seed, the 5 PUMA-grouped folds (U3): learning rate at full width and $\gamma = 1$
+  2. Tune sequentially with every family trained (the family split is deferred, D17;
+     when it is added, on one rotation named with the family assignments), one seed, the
+     5 PUMA-grouped folds with fold buffers (U3, D14), on the main design (D12(b)):
+     learning rate at full width and $\gamma = 1$
      (3 values, 15 runs) -> the 11 input configurations (55 runs) -> $\lambda$ for D4
      (~4 values, 20 runs). About 90 runs, ~3 h at an estimated 2 min per run.
   3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
@@ -255,9 +270,193 @@ where census signal saturates (D2); the grid-check result (D10).
   allowed. Revisit if family/table-level results look skewed by this.
 - **Options (b, by uncertainty):** none; inverse-variance per tract+target with a
   variance floor; per-target weights from reliability.
-- **Chosen (b):** none for now, deferred (not a new relaxation -- this was always the
-  proposed default; see the original U2 issue). Not a blocker for preliminary results.
-  There is also no code path for the alternatives yet: `ridge_cp.py` is a standard
-  sums-of-squares ridge fit with no per-observation SE weighting built in.
-- **Revisit if:** inverse-variance weighting is wanted as a later ablation, per the
-  original proposal.
+- **Chosen (b), revised 11/2026 before any run:** the main design trains on the *pruned*
+  targets; two comparisons, decided by the rule below. All three change only the MLP's
+  per-target loss weights $u$:
+  - *pruned (main):* $u_v = 0$ if reliability $< 0.3$ (U1's statistic), or the target is
+    a rate with mean $< 1\%$ and more than half the tracts exactly zero; else 1;
+  - *all (comparison):* $u_v = 1$ for every training target (the proposal's "full
+    distributions within families");
+  - *reliability (comparison):* $u_v = \mathrm{clip}(\text{reliability}_v, 0, 1)$, 1 where
+    it can't be computed.
+
+  Rules and floors fixed now, computed once on training tracts with no model
+  (`src/data_retrieval/analyze_targets.py`, which runs before headline selection and every
+  model run; it reports whether leaving out any CV fold would change a flag, so one list
+  is safe). Inverse-variance per tract stays deferred: it needs per-observation weights
+  through the training loop, the per-target versions only a weight vector.
+- **Evaluation set, fixed now:** pruned targets are never scored, in validation or test,
+  in any variant; every variant, and the ridge baseline, is scored on the kept training
+  targets plus the evaluation-only headline subtotals (D15). The all and reliability
+  comparisons still *train* on the pruned targets, which is what makes them comparisons.
+  Code: `src/modeling/target_variants.py`, `run_common.py`.
+- **How it's decided (fixed before any run; `src/modeling/compare_runs.py`):** decision
+  metric: the D6 curve height on the kept training targets, each weighted equally; also
+  reported on the headline variables and for small prefixes ($m \le 8$). A comparison
+  replaces the main design only if it beats it by more than one *paired* jackknife SE
+  (the difference recomputed with each fold left out) and a second seed pair agrees;
+  otherwise pruning stays.
+- **When it runs, fixed now:** after D11's tuning (on the main design), at the selected
+  configuration, with no re-tuning for the comparisons, so the loss weights are the only
+  difference. Seed 0 for all three; seed 1 for the main design and any comparison that
+  clears the rule. Code: `run_mlp.py --train-targets main|all|reliability` (`main`
+  resolves to the analysis's main design).
+- **Fallback, fixed now:** if pruning leaves fewer than $D = 128$ training targets,
+  prefixes beyond that count would be unconstrained (D2), so the main design reverts to
+  all targets with $D$ unchanged, and the evaluation set becomes all of them.
+  `analyze_targets.py` decides this and records it (`main_design`). Don't change the
+  floors or $D$.
+- **Why pruning as the main design:** under uniform weights the three largest tables
+  (C24010, B27010, B01001) carry about 38% of the loss, and they are also the most finely
+  cross-classified (occupation by sex, insurance by age, age by sex), where small cells
+  are noisiest. Targets below 0.3 reliability are more than 70% survey noise, so training
+  on them mostly teaches noise; and the decision set, the Moran's I analysis (D16) and the
+  training targets are then one set. Against: it departs from the proposal's full
+  distributions, may discard some signal, and leaves pruned tables' cells not summing to
+  1; the all-targets comparison measures whether that matters. The write-up states the
+  departure.
+
+## G. Target families
+
+### D13. Which family each ACS table belongs to
+
+- **Options:** A, a judgment-based assignment of the provisional tables; B, the Census
+  Bureau's ACS Data Profiles (DP02/DP05 -> demographics, DP03 -> economic, DP04 ->
+  housing); C, clusters learned from the data.
+- **Chosen:** B. Population density, in no profile, stays with housing as built
+  environment. Changes from the provisional assignment: commuting (B08301, B08303) to
+  economic; educational attainment (B15003) to demographics; housing costs (B25063,
+  B25064, B25075, B25077) to housing.
+- **Why:** an external, citable rule, so no placement is a judgment call. C is rejected
+  as the rule because the families define the held-out-family experiment: clusters built
+  to minimize cross-family correlation would make transfer as hard as possible by
+  construction, and depend on choices (similarity, linkage) we'd have to defend.
+- **Robustness check (does not change the decision):** `analyze_targets.py` clusters the
+  tables on training tracts (RV coefficient, average linkage, 3 clusters) and reports
+  agreement with B (adjusted Rand index against a permutation reference), the tables
+  placed elsewhere, and two sensitivity versions fixed in advance (reliable targets only;
+  complete linkage). Reading, fixed now: clear agreement -> one sentence of support;
+  disagreement -> report the tables that move, and describe held-out-family results as
+  transfer across topic groups, not across uncorrelated groups.
+
+## H. Evaluation split
+
+### D14. Buffer size k around the held-out PUMAs (U4)
+
+- **Rule (U4, fixed before evaluation):** out-of-fold residuals of chunked-penalty ridge
+  on MIND (D8) from 5-fold CV over random tracts; for each neighbor rank j (the j-th
+  nearest tract among all tracts, the same ranks the buffer drops), the correlation
+  between a tract's residual and its j-th neighbor's, averaged over targets with D12's
+  uniform weights; k = the first rank where it falls below 0.1. That rank is itself
+  buffered, so the nearest training tract a held-out tract can have is at rank k + 1:
+  one rank more conservative than the minimal reading. Also reported at cutoffs 0.05 and
+  0.2. Code: `src/modeling/buffer_correlogram.py`.
+- **Pool:** every filtered tract outside the held-out PUMAs (training and buffer tracts).
+  `build_splits.py` draws the held-out PUMAs from the seed and holdout fraction before k
+  is used, so the pool is the same for every k: no circularity, and no held-out tract's
+  target enters the choice. Buffer tracts are used because the buffer depends on k; they
+  are not test tracts, and held-out tracts are never pair partners.
+- **Rejected:** every filtered tract (the first run): it uses the held-out PUMAs' targets
+  to make a design choice, against the global rule, and there is no need, since the
+  held-out PUMAs don't depend on k. Training tracts only: depends on k (circular); kept as
+  a self-consistency check (`--pool train`).
+- **Result:** k = 8, decided by the team (11/2026; `TUNED_BUFFER_K` in
+  `build_splits.py`; `docs/buffer-k-correlogram-results.txt`). It replaces k = 9 from the
+  first run, which pooled every filtered tract, the held-out PUMAs included. Any change
+  to k means updating `TUNED_BUFFER_K`, this entry and the results file together,
+  rebuilding the split, and rerunning everything computed on the old split (headline
+  selection, the target analysis, every run).
+- **Fold buffers (decided 11/2026):** the same buffer around every CV fold, so tuning faces
+  the same gap as the test. Without it, about half of the validation tracts had a fitting
+  tract among their 8 nearest (synthetic map; `check_splits.py` gives the real numbers),
+  which would reward settings that interpolate from neighbors, input width among them
+  (D5). For fold f (`build_splits.py`, stored per fold in the split file):
+  - *gap:* other folds' tracts among the k nearest (of all tracts) of a fold-f tract:
+    never fit on when validating fold f (ridge, the MLP, and the probes on its embedding);
+  - *stop:* the MLP's early-stopping set, whole PUMAs drawn (seeded) from the other folds'
+    tracts outside the gap, about 8% of them; *stop_gap:* tracts among the k nearest of a
+    stop tract, which the MLP doesn't fit on, so early stopping faces the same gap
+    (ridge and the probes do use them);
+  - *fit:* the rest.
+
+  Same k and neighbor ranks as the test buffer; not applied to the correlogram (its rule
+  uses random folds on purpose) or to the data-property steps (selection, the target
+  analysis). Cost on the synthetic map: 13--14% of each fold's training tracts; reported
+  per fold in `split_report.txt`. The inner sets use their own seeded generator, so the
+  held-out PUMAs, the buffer and the folds are unchanged by them. `run_ridge_baseline.py
+  --cv split-nobuffer` and `--cv random` reproduce the leakier alternatives, for the
+  partitioning section.
+
+## I. Headline variables and analyses
+
+### D15. Headline variables (U1)
+
+- **What they are for:** the variables reported one by one, and the primary metric (D9).
+  So the set should be balanced across topics, tilted neither toward easy nor hard
+  variables, and made of distinct concepts.
+- **Rules, in order** (`src/data_retrieval/select_variables.py`; training tracts of the
+  split only; ties by variable ID; every number a command-line option):
+  0. drop training targets the D12 rule prunes (read from `analyze_targets.py`'s output
+     for the same split; it refuses another split's);
+  1. missingness $\le 5\%$, counting a median's *coded* tracts as missing (reported only
+     as an open-ended bound such as "3,500+": the value is a floor and its SE unknown);
+     a common missing-data rule of thumb, and no new threshold for coded medians;
+  2. reliability $\ge 0.7$, $1 - \overline{\mathrm{SE}^2}/\mathrm{Var}(y)$ on the
+     transformed scale (log for medians and density); the measurement convention;
+  3. within each family, complete-linkage clustering cut so every pair has
+     $|\rho_\text{Spearman}| \ge 0.8$; keep the most reliable per cluster;
+  4. Moran's I (8 nearest neighbors) thirds over all survivors; each family picks
+     round-robin across the thirds, low first, the most reliable eligible each time;
+  5. 6 per family (18 in all), breadth-first across tables (within the third being
+     filled, a table not yet picked wins; a second pick from a table only when no other
+     table can fill the slot), at most 2 per table, never a subtotal together with one
+     of its own cells. A family short of eligible survivors keeps fewer; slots never move.
+- **Why these choices:** 6 per family gives each topic the same weight in the primary
+  metric (proportional quotas would tie it to how many tables we pulled; no quota would
+  let the most reliable topics take most slots), splits exactly 2/2/2 across the
+  thirds, and lets every pick come from a different table even in the smallest family
+  (7 tables); close to the proposal's "about 20". The thirds counteract the link between
+  reliability and smoothness, which would otherwise tilt the set toward easy variables.
+  Breadth-first gives topic breadth within a family without leaving slots empty. The
+  nested-pair rule removes overlap by construction that rule 3 misses below 0.8.
+- **Subtotals as headline variables:** only leaves, medians and density are training
+  targets. A headline subtotal (e.g. the foreign-born share) is loaded as an
+  *evaluation-only* target: scored, loss weight 0, kept out of the all-target averages
+  and the D6 metric (`src/modeling/data.py`).
+- **Status:** the thresholds (5%, 0.7, 0.8, 8 neighbors) are conventions; the coverage
+  choices are design choices. Posted for the team's confirmation on issue #3.
+
+### D16. Dimensions needed against spatial smoothness (RQ1)
+
+- **What:** for each variable, dims-to-90% (the smallest prefix $m$ whose probe $R^2$
+  reaches 90% of the variable's maximum over $m$), against its Moran's I (8 nearest
+  neighbors among training tracts; `analyze_targets.py`). Expected: smooth variables are
+  captured by the first dimensions, patchy ones need later ones.
+- **Variables:** the kept training targets (the D12 evaluation set), not all 389 and not
+  only the 18 headline variables. Survey noise lowers Moran's I (observed $\approx$
+  true $\times$ reliability) and makes dims-to-90% arbitrary, so noisy targets would
+  create a relationship driven by reliability; pruned targets are not scored anyway.
+  Targets whose best $R^2 \le 0$ have no meaningful 90% point and are excluded (count
+  reported).
+- **Statistic:** Spearman rank correlation; its interval from resampling *tables*
+  (cells of one table share a denominator); a partial Spearman controlling for
+  reliability as the check on the remaining attenuation (reliability 0.3--0.7).
+- **Model and folds:** whichever design D12(b) selects; CV folds for the milestone.
+- **Open:** success criterion (iii)'s "autocorrelation control" is not yet defined; it
+  needs a definition before the final report.
+
+### D17. Family split (held-out family)
+
+- **Chosen:** deferred; every family trains. It is added later, if time allows, as
+  supplementary results.
+- **What changes now:** D9's primary metric is the mean over all 18 headline variables;
+  D11 tunes with every family trained; D2's per-rotation limit is suspended; D4 (its
+  motivation was transfer) and the family clustering check's reading wait with it.
+  Option B (D13) still defines the families for headline coverage, redundancy clustering
+  and by-family reporting.
+- **Caveat when it is added:** the settings will have been tuned with every family as a
+  training target, so every held-out family will have informed tuning (weakly, through
+  a few settings). The transfer results are then labelled supplementary.
+- **Why:** none of the four success criteria depends on it (it serves the held-out-
+  variable half of RQ3); deferring it removes the rotation tuning leak from the main
+  results and cuts the final runs to a third. The report says it was deferred, and why.

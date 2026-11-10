@@ -77,37 +77,39 @@ GAZ_URLS = [  # tried in order; the national zip is the fallback
 CT_XWALK_URL = ("https://raw.githubusercontent.com/CT-Data-Collaborative/"
                 "2022-tract-crosswalk/main/2022tractcrosswalk.csv")
 
-# table -> (kind, family). Families are PROVISIONAL until the team fixes them.
+# table -> (kind, family). Families are locked (Option B): the Census Bureau's ACS Data
+# Profiles -- DP05 (demographic) and DP02 (social) -> "demographics", DP03 -> "economic",
+# DP04 -> "housing" -- so no placement is a judgment call. Population density (derived, in
+# no profile) stays with housing as built environment.
 TABLES = {
-    # demographics and households
-    "B01001": ("composition", "demographics"),
-    "B03002": ("composition", "demographics"),
-    "B05002": ("composition", "demographics"),
-    "B11001": ("composition", "demographics"),
-    "B11016": ("composition", "demographics"),
-    "C16002": ("composition", "demographics"),
-    # housing and built environment
-    "B25002": ("composition", "housing"),
-    "B25003": ("composition", "housing"),
-    "B25024": ("composition", "housing"),
-    "B25034": ("composition", "housing"),
-    "B25041": ("composition", "housing"),
-    "B25044": ("composition", "housing"),
-    "B08301": ("composition", "housing"),
-    "B08303": ("composition", "housing"),
-    # economic outcomes
-    "B15003": ("composition", "economic"),
-    "B19001": ("composition", "economic"),
-    "B19013": ("median", "economic"),
-    "B23025": ("composition", "economic"),
-    "C17002": ("composition", "economic"),
-    "C24010": ("composition", "economic"),
-    "B27010": ("composition", "economic"),
-    # housing costs (family to decide)
-    "B25063": ("composition", "housing_costs_TBD"),
-    "B25064": ("median", "housing_costs_TBD"),
-    "B25075": ("composition", "housing_costs_TBD"),
-    "B25077": ("median", "housing_costs_TBD"),
+    # demographics and social (DP05, DP02)
+    "B01001": ("composition", "demographics"),   # sex by age: DP05
+    "B03002": ("composition", "demographics"),   # Hispanic origin by race: DP05
+    "B05002": ("composition", "demographics"),   # place of birth: DP02
+    "B11001": ("composition", "demographics"),   # household type: DP02
+    "B11016": ("composition", "demographics"),   # household type by size: DP02
+    "C16002": ("composition", "demographics"),   # household language: DP02
+    "B15003": ("composition", "demographics"),   # educational attainment: DP02
+    # economic (DP03)
+    "B08301": ("composition", "economic"),       # means of transportation to work: DP03
+    "B08303": ("composition", "economic"),       # travel time to work: DP03
+    "B19001": ("composition", "economic"),       # household income: DP03
+    "B19013": ("median", "economic"),            # median household income: DP03
+    "B23025": ("composition", "economic"),       # employment status: DP03
+    "C17002": ("composition", "economic"),       # ratio of income to poverty level: DP03
+    "C24010": ("composition", "economic"),       # occupation by sex: DP03
+    "B27010": ("composition", "economic"),       # health insurance by age: DP03
+    # housing (DP04)
+    "B25002": ("composition", "housing"),        # occupancy: DP04
+    "B25003": ("composition", "housing"),        # tenure: DP04
+    "B25024": ("composition", "housing"),        # units in structure: DP04
+    "B25034": ("composition", "housing"),        # year structure built: DP04
+    "B25041": ("composition", "housing"),        # bedrooms: DP04
+    "B25044": ("composition", "housing"),        # tenure by vehicles available: DP04
+    "B25063": ("composition", "housing"),        # gross rent: DP04
+    "B25064": ("median", "housing"),             # median gross rent: DP04
+    "B25075": ("composition", "housing"),        # home value: DP04
+    "B25077": ("median", "housing"),             # median home value: DP04
     # flag only, not a target
     "B26001": ("flag", "none"),
 }

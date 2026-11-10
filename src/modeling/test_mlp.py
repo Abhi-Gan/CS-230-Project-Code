@@ -4,10 +4,13 @@ test_mlp.py -- offline tests for mlp.py and run_mlp.py (needs TensorFlow, as in
 requirements.txt).
 
 Checks the loss against a hand computation, that each head sees only its prefix, the
-per-fold input and target transforms, the inner early-stopping split (whole PUMAs),
+per-fold input and target transforms, the explicit fitting and early-stopping rows,
 that training never reads a row it shouldn't (those rows are NaN, so any use would
-poison the loss), that the model learns a known signal, and run_mlp.py end to end on a
-small synthetic repo (dry run, full run, partial run, outputs that recompute).
+poison the loss), that a target with loss weight 0 has no influence on the embedding (the
+pruned variant), that the model learns a known signal, and run_mlp.py end to end on a
+small synthetic repo (dry run, full run, partial run, outputs that recompute, the inner
+set made of whole PUMAs, the training-target variants and their refusals,
+compare_runs.py on two real runs).
 
 Run from anywhere (about a minute): python src/modeling/test_mlp.py
 Exits 1 if any test fails. Never touches data/.
@@ -37,7 +40,7 @@ RESULTS, NAMES = [], []
 def ok(name, cond, detail=""):
     RESULTS.append(bool(cond)); NAMES.append(name.split()[0])
     print(("PASS " if cond else "FAIL ") + name, flush=True)
-    if not cond and detail != "":
+    if not cond and str(detail) != "":
         print("    " + str(detail).replace("\n", "\n    ")[-2500:])
 
 
@@ -52,6 +55,19 @@ def signal_data(n=2400, d=256, V=6, n_pumas=12, seed=0):
     Y[rng.uniform(size=n) < 0.05, 1] = np.nan                 # a missing pattern
     pumas = np.array([f"{s:02d}" for s in rng.integers(1, n_pumas + 1, n)])
     return X, Y, pumas
+
+
+def fit_stop(rows, pumas, frac=0.15):
+    """A stand-in for the split file's fit / stop roles: whole PUMAs (the first few, in
+    order) until about frac of the rows are early-stopping rows."""
+    uniq = np.unique(pumas[rows])
+    chosen, n = [], 0
+    for q in uniq[:-1]:
+        chosen.append(q); n += int((pumas[rows] == q).sum())
+        if n >= frac * len(rows):
+            break
+    stop = np.isin(pumas[rows], chosen)
+    return rows[~stop], rows[stop]
 
 
 def unit_tests():
@@ -98,16 +114,8 @@ def unit_tests():
        np.isclose(m_[0], np.nanmean(Yt[:, 0])) and np.isclose(s_[0], np.nanstd(Yt[:, 0]))
        and s_[2] == 1.0)
 
-    puma = np.array(["01"] * 10 + ["02"] * 30 + ["03"] * 25 + ["04"] * 35)
-    a, b = M.inner_split(puma, 0.2, 0), M.inner_split(puma, 0.2, 0)
-    whole = all(a[puma == s].all() or (~a[puma == s]).all() for s in np.unique(puma))
-    ok("U5 inner early-stopping split: whole PUMAs, >= the fraction, never all, repeatable",
-       whole and a.mean() >= 0.2 and not a.all() and np.array_equal(a, b))
-    try:
-        M.inner_split(np.array(["01"] * 5), 0.1, 0); one = False
-    except ValueError:
-        one = True
-    ok("U6 one training PUMA can't supply an inner split", one)
+    # (the early-stopping split now lives in the split file: build_splits.py, tested by
+    # src/data_retrieval/test_splits.py)
 
     print("U6b ... synthetic signal: training a small model on 4 folds (~1 min)", flush=True)
     Xs, Ys, pumas = signal_data()
@@ -118,17 +126,26 @@ def unit_tests():
     u = np.ones(Ys.shape[1]) / Ys.shape[1]
     kw = dict(width=256, gamma=1.0, scale_fn=R.chunk_scale, hidden=(64,), dim=8,
               ladder=(1, 2, 4, 8), dropout=0.0, lr=3e-3, weight_decay=1e-4, batch_size=128,
-              max_epochs=40, patience=6, inner_frac=0.15, seed=0, log=lambda *_: None)
+              max_epochs=40, patience=6, seed=0, log=lambda *_: None)
     Xpoison = Xs.copy()
     tr0 = rows[folds != 0]
     Xpoison[folds == 0] = np.nan                         # validation fold: must never be read
-    model, trf, hist = M.train_fold(Xpoison, Ys, u, tr0, pumas[tr0], **kw)
+    fit0, stop0 = fit_stop(tr0, pumas)
+    model, trf, hist = M.train_fold(Xpoison, Ys, u, fit0, stop0, **kw)
     losses = [h["train_loss"] for h in hist] + [h["inner_loss"] for h in hist]
-    ok("U7 training never reads rows outside its training set (they're NaN; losses stay finite)",
-       all(np.isfinite(losses)) and trf["n_fit"] + trf["n_inner"] == len(tr0))
-    ok("U8 early stopping on held-out training PUMAs: inner loss falls, best epoch restored",
-       hist[-1]["epoch"] >= trf["best_epoch"] and trf["best_inner_loss"] < hist[0]["inner_loss"]
-       and set(trf["inner_pumas"]) <= set(pumas[tr0]))
+    ok("U7 training never reads rows outside its fitting and early-stopping rows (the others "
+       "are NaN; losses stay finite)",
+       all(np.isfinite(losses)) and trf["n_fit"] == len(fit0) and trf["n_stop"] == len(stop0))
+    ok("U8 early stopping on the given rows: their loss falls, the best epoch is restored",
+       hist[-1]["epoch"] >= trf["best_epoch"] and trf["best_inner_loss"] < hist[0]["inner_loss"])
+    refusals = []
+    for f_, s_ in ((fit0, stop0[:0]), (fit0, np.concatenate([stop0, fit0[:3]]))):
+        try:
+            M.train_fold(Xs, Ys, u, f_, s_, **dict(kw, max_epochs=1)); refusals.append(False)
+        except ValueError:
+            refusals.append(True)
+    ok("U8b train_fold refuses an empty early-stopping set, and fitting rows that are also "
+       "early-stopping rows", all(refusals), refusals)
 
     # U9: a regime where an MLP clearly beats a linear model (64 inputs, enough rows per
     # input): the nonlinear targets (x4^2, x0*x6) are learnable only by the MLP. With 256
@@ -139,7 +156,7 @@ def unit_tests():
     SSE = np.full((4, 4, len(R.ALPHAS), Y9.shape[1]), np.nan); SST = np.full((4, Y9.shape[1]), np.nan)
     for f in range(4):
         tr = rows[f9 != f]
-        mdl, t_, _ = M.train_fold(X9, Y9, u, tr, pumas9[tr], **kw9)
+        mdl, t_, _ = M.train_fold(X9, Y9, u, *fit_stop(tr, pumas9), **kw9)
         Z = M.embed(mdl, X9, rows, t_)
         cv = R.cross_validate(Z, Y9, rows, f9, [(1, 1.0), (2, 1.0), (4, 1.0), (8, 1.0)],
                               plain=True, only_fold=f, log=lambda *_: None)
@@ -153,6 +170,20 @@ def unit_tests():
        f"ridge on the inputs: {lin8[2]:.2f}, {lin8[4]:.2f}); m=8 beats m=1",
        r2_8[2] > 0.5 and r2_8[4] > 0.5 and lin8[2] < 0.1 and lin8[4] < 0.1
        and R.weighted_mean(r2_8, u) > R.weighted_mean(sel["r2_heldout_fold"][0], u))
+    # U11: a target with loss weight 0 (the pruned variant) must not shape the embedding:
+    # replacing its values with noise leaves every embedding coordinate unchanged.
+    u0 = np.ones(Ys.shape[1]); u0[2] = 0.0
+    Yn = Ys.copy(); Yn[:, 2] = np.random.default_rng(5).standard_normal(len(Yn)) * 50
+    kw11 = dict(kw, max_epochs=4, patience=10)
+    m_a, t_a, _ = M.train_fold(Xs, Ys, u0, fit0, stop0, **kw11)
+    m_b, t_b, _ = M.train_fold(Xs, Yn, u0, fit0, stop0, **kw11)
+    m_c, t_c, _ = M.train_fold(Xs, Yn, np.ones(Ys.shape[1]), fit0, stop0, **kw11)
+    za, zb, zc = (M.embed(m, Xs, rows, t) for m, t in ((m_a, t_a), (m_b, t_b), (m_c, t_c)))
+    ok("U11 a target with loss weight 0 has no influence: noise in it leaves the embedding "
+       "unchanged (and with weight 1 the same noise does change it)",
+       np.allclose(za, zb, atol=1e-6) and not np.allclose(za, zc, atol=1e-3),
+       (np.abs(za - zb).max(), np.abs(za - zc).max()))
+
     ok("U10 d6_auc is the curve's average height over log2 m (hand computation)",
        np.isclose(RM.d6_auc([1, 2, 4, 8], [0.1, 0.2, 0.4, 0.4], (1, 2, 4, 8)),
                   ((0.1 + 0.2) / 2 + (0.2 + 0.4) / 2 + (0.4 + 0.4) / 2) / 3))
@@ -163,9 +194,21 @@ def runner_tests(tmp: Path):
     rp = TM.Repo(tmp / "repo")
     code = rp.root / "src" / "modeling"
     code.mkdir(parents=True)
-    for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py"):
+    for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py",
+              "run_common.py", "target_variants.py", "compare_runs.py"):
         shutil.copy(HERE / f, code / f)
+    # a headline subtotal that isn't a training target: scored, never trained on (D15)
+    v = pd.read_csv(rp.acs / "variables.csv")
+    v["is_headline"] = v["variable_id"].eq("M_001")
+    v = pd.concat([v, pd.DataFrame([dict(variable_id="T1_SUB", table="T1", family="demographics",
+                                         kind="rate", transform="rate", is_target=False,
+                                         is_headline=True)])], ignore_index=True)
+    v.to_csv(rp.acs / "variables.csv", index=False)
+    t = pd.read_parquet(rp.acs / "acs_tracts_filtered.parquet")
+    t["T1_SUB"] = t["T1_002"] * 0.5
+    t.to_parquet(rp.acs / "acs_tracts_filtered.parquet", index=False)
     split_path = TM.write_split(rp, rp.root / "split.parquet")
+    ta = TM.write_analysis(rp, split_path)              # T2_002 pruned; main design pruned
     runs = rp.root / "data" / "runs"
     base = ["--split-file", str(split_path), "--width", "256", "--hidden", "32", "--dim", "8",
             "--max-epochs", "3", "--patience", "2", "--batch-size", "64", "--probe-widths", "all"]
@@ -180,7 +223,7 @@ def runner_tests(tmp: Path):
        rc == 0 and "per epoch here" in log and "nothing written" in log and not runs.exists(), log)
 
     rc, log = run()
-    arts = sorted(runs.glob("*-mlp-split-w256g1-*/artifacts")) if runs.exists() else []
+    arts = sorted(runs.glob("*-mlp-split-w256g1-pruned-*/artifacts")) if runs.exists() else []
     good = rc == 0 and len(arts) == 1
     if good:
         a = arts[0]
@@ -197,14 +240,66 @@ def runner_tests(tmp: Path):
                 and info["data"]["split"]["source"] == "file" and not info["partial"]
                 and len(ck) == 2 * len(info["folds_run"])
                 and len(pd.read_csv(a / "training_log.csv")) >= len(info["folds_run"]))
-    ok("E2 a full run writes artifacts and checkpoints; summary recomputes from scores.npz",
-       good, log)
+    ok("E2 a full run (the main design by default) writes artifacts and checkpoints; summary "
+       "recomputes from scores.npz", good, log)
+    if good:
+        tid = list(sc["target_ids"])
+        eo = dict(zip(tid, sc["eval_only"]))
+        lw = dict(zip(tid, sc["loss_weights"]))
+        ok("E2b main design = pruned (from the analysis): the pruned target is neither trained "
+           "nor scored; the headline subtotal is scored, never trained (loss weight 0); report "
+           "weights are uniform over the scored training targets and 0 for the subtotal",
+           info["train_targets"] == "pruned" and info["train_targets_requested"] == "main"
+           and "T2_002" not in tid and set(tid) == {"T1_002", "T1_003", "M_001", "pop_density", "T1_SUB"}
+           and eo["T1_SUB"] and lw["T1_SUB"] == 0 and all(lw[x] == 1 for x in tid if not eo[x])
+           and info["n_targets_in_loss"] == 4
+           and np.allclose(sc["weights"][~sc["eval_only"]], 0.25) and sc["weights"][tid.index("T1_SUB")] == 0
+           and "headline" in (a / "report.txt").read_text(), (tid, info["train_targets"]))
+        sp = pd.read_parquet(split_path)
+        roles_ok = True
+        for fi in info["folds"]:
+            c = sp[f"fold{fi['fold']}"]
+            roles_ok &= (fi["n_fit"] == int((c == "fit").sum()) and fi["n_stop"] == int((c == "stop").sum())
+                         and fi["n_gap"] == int((c == "gap").sum()))
+        ok("E2c each fold fits on exactly the split file's 'fit' tracts and stops early on its "
+           "'stop' tracts; 'gap' tracts are counted, never used", roles_ok, info["folds"])
 
     rc, log = run("--folds", "0")
-    part = sorted(runs.glob("*-mlp-split-w256g1-*/artifacts"))
+    part = sorted(runs.glob("*-mlp-split-w256g1-pruned-*/artifacts"))
     newest = [a for a in part if a not in arts]
     ok("E3 a partial run (--folds 0) says PARTIAL and reports all-fold selection",
        rc == 0 and len(newest) == 1 and "[PARTIAL]" in (newest[0] / "report.txt").read_text(), log)
+
+    rc, log = run("--train-targets", "all")
+    al = sorted(runs.glob("*-mlp-split-w256g1-all-*/artifacts"))
+    good = rc == 0 and len(al) == 1
+    if good:
+        sa, ia = np.load(al[0] / "scores.npz"), json.loads((al[0] / "run_info.json").read_text())
+        good = (list(sa["target_ids"]) == list(sc["target_ids"]) and ia["n_targets_in_loss"] == 5
+                and ia["train_targets"] == "all")
+    ok("E5 --train-targets all trains on all 5 training targets (the pruned one too) but is "
+       "scored on the same evaluation set as the main design", good, log)
+
+    other = rp.root / "other_split.parquet"
+    TM.write_split(rp, other, n_held_out=4)
+    rc, log = run("--split-file", other)  # last flag wins
+    ok("E6 a run is refused when the target analysis was computed on another split",
+       rc != 0 and "different split" in log, log)
+    old = TM.write_split(rp, rp.root / "split_old.parquet", roles=False)
+    TM.write_analysis(rp, old, out=rp.root / "ta_old")
+    rc, log = run("--split-file", old, "--target-analysis", rp.root / "ta_old")
+    ok("E6b a split without per-fold roles is refused (rebuild it)",
+       rc != 0 and "no per-fold roles" in log, log)
+
+    main_run = arts[0].parent if arts else rp.root   # E2's run (the main design)
+    rcc = subprocess.run([sys.executable, str(code / "compare_runs.py"), "--main", main_run,
+                          "--variant", al[0].parent if al else main_run,
+                          "--targets-csv", ta / "targets.csv", "--headline", rp.root / "none.csv"],
+                         capture_output=True, text=True)
+    ok("E7 compare_runs.py reads two real run_mlp.py runs (main = pruned vs all) and applies "
+       "the decision rule on the 4 kept training targets", rcc.returncode == 0
+       and "DECISION (decision set" in rcc.stdout and "decision (4)" in rcc.stdout,
+       rcc.stdout + rcc.stderr)
 
     rc, log = run("--width", "100")
     rc2, log2 = run("--dim", "12")

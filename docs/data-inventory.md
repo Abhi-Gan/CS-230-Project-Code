@@ -13,7 +13,7 @@ moment work progresses.
 - **Source:** Census API, `api.census.gov/data/2024/acs/acs5`; 48 contiguous states +
   DC; estimates (E), MOEs (M) and annotations. All 26 tables confirmed present in the
   2024 release.
-- **Contents** (family assignments provisional until fixed in C2):
+- **Contents** (family assignments: Option B, the ACS Data Profiles, D13):
   - Demographics and households: B01001, B03002, B05002, B11001, B11016, C16002
   - Housing and built environment: B25002, B25003, B25024, B25034, B25041, B25044,
     B08301, B08303
@@ -198,8 +198,15 @@ moment work progresses.
 - **Derived targets** get their own rows with table "derived": population density (log
   transform; SE from the population MOE, with land area treated as exact).
 - **Transforms apply to SEs too:** for a log transform, SE(log x) ~= SE(x)/x.
-- **Used for:** loss masking and target weights (per-table weights pending U2); family
-  rotation; headline reporting. The single source of truth for variable metadata.
+- **Used for:** loss masking and target weights (uniform, D12); families for headline
+  coverage and by-family reporting (D13; the family rotation is deferred, D17); headline
+  reporting (`is_headline`, written by `select_variables.py --write-variables`; headline
+  subtotals are loaded as evaluation-only targets, D15). The single source of truth for
+  variable metadata.
+- **Target analysis** (`data/processed/target_analysis/`, `analyze_targets.py`, per split):
+  each target's reliability, rarity, pruning flag (D12), Moran's I (D16), the main design
+  and the evaluation set. Runs after the split and before headline selection and every
+  model run.
 
 ### C3. MIND embedding cache
 
@@ -210,10 +217,14 @@ moment work progresses.
 
 ### C4. Split files
 
-- **Contents:** the locked test-state list (owner TBD); state-grouped cross-validation
-  folds (U3); PUMA-block assignments and buffer exclusions (U4). Assignments cover the
-  tracts in the filtered file (C1); neighbor searches for buffers can use the all file,
-  since excluded tracts still sit between neighbors.
+- **Contents** (`build_splits.py`, `data/processed/splits/splits.parquet`; the locked test
+  states were dropped in issue #34): held-out PUMAs (about 10%, the test set) and their
+  buffer of each held-out tract's k = 8 nearest tracts (D14); five PUMA-grouped CV folds
+  over the remaining training tracts (U3); and, per fold, each training tract's role:
+  validation, fold buffer (gap), the MLP's early-stopping set (whole PUMAs) and its
+  buffer, or fit (D14). Assignments cover the tracts in the filtered file (C1); neighbor
+  searches use the all file, since excluded tracts still sit between neighbors.
+  `check_splits.py` verifies it.
 - **Used for:** every train/validation/test assignment.
 
 ## D. Conditional and optional

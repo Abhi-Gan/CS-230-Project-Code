@@ -10,8 +10,10 @@ embedding out. TensorFlow/Keras, the framework in requirements.txt.
               predicting every target
     loss:  sum over m of the masked, weighted mean squared error (D1: uniform w_m = 1):
            sum_{i,v} M_iv u_v (yhat_iv - y_iv)^2 / sum_{i,v} M_iv u_v, with M the
-           observed-target mask (missing targets don't count, never imputed) and u the U2
-           target weights; targets standardized with the fold's training tracts
+           observed-target mask (missing targets don't count, never imputed) and u the
+           loss weights of the training-target variant (D12: all ones in the main design;
+           run_mlp.py --train-targets, target_variants.py); targets standardized with the
+           fold's training tracts
     optimizer: AdamW, one uniform decoupled weight decay on all kernels (biases excluded;
            D7)
 
@@ -19,14 +21,14 @@ v0 choices the notes leave open (all command-line options in run_mlp.py): hidden
 1024-1024, dropout 0.1, learning rate 1e-3, weight decay 1e-4, batch 512. D11 tunes the
 learning rate first; the final report should also try a few depths and widths.
 
-Early stopping: on an inner set of *training PUMAs* (about --inner-frac of the training
-tracts, whole PUMAs, seeded), not random tracts. Random-tract scores favor
-configurations that generalize worse across geographic gaps (seen in the ridge
-baseline), so stopping is judged on the same kind of gap as the evaluation (held-out
-PUMAs, issue #34). The weights from the best inner-loss epoch are restored.
+Early stopping: on the fold's early-stopping set from the split file (build_splits.py,
+D14): whole PUMAs of the other folds, about 8% of their tracts, with their own buffer, so
+stopping is judged on the same kind of gap as validation and the held-out test. The
+tracts in that buffer (stop_gap) are not fit on; the tracts in the fold buffer (gap) never
+reach this module. The weights from the best early-stopping-loss epoch are restored.
 
-Nothing here reads validation or test tracts: train_fold() gets only the rows it may
-train on, and the caller (run_mlp.py) passes only training-pool rows of the other folds.
+Nothing here reads validation or test tracts: train_fold() gets only the rows it may fit
+on and the early-stopping rows, both from the split file's roles for the fold.
 """
 from __future__ import annotations
 
@@ -96,40 +98,26 @@ def matryoshka_loss(preds, y, mask, u):
     return tf.add_n([tf.reduce_sum(wm * tf.square(p - y)) / denom for p in preds])
 
 
-def inner_split(pumas: np.ndarray, frac: float, seed: int):
-    """Boolean mask over the given rows: whole PUMAs, in a seeded order, until at least
-    `frac` of the rows are covered (at least one PUMA, never all of them)."""
-    uniq = np.unique(pumas)
-    if len(uniq) < 2:
-        raise ValueError("need at least two training PUMAs for the inner early-stopping set")
-    order = np.random.default_rng(seed).permutation(uniq)
-    counts = {s: int((pumas == s).sum()) for s in uniq}
-    chosen, n = [], 0
-    for s in order[:-1]:
-        chosen.append(s)
-        n += counts[s]
-        if n >= frac * len(pumas):
-            break
-    return np.isin(pumas, chosen)
-
-
 def _batches(n, size, rng=None):
     idx = rng.permutation(n) if rng is not None else np.arange(n)
     for a in range(0, n, size):
         yield idx[a:a + size]
 
 
-def train_fold(X, Y, u, train_rows, pumas, *, width=3072, gamma=1.0, scale_fn,
+def train_fold(X, Y, u, fit_rows, stop_rows, *, width=3072, gamma=1.0, scale_fn,
                hidden=(1024, 1024), dim=128, ladder=LADDER, dropout=0.1, lr=1e-3,
                weight_decay=1e-4, batch_size=512, max_epochs=100, patience=10,
-               inner_frac=0.08, seed=0, log=print, max_steps=None):
-    """Train one model on `train_rows` (training-pool rows of the other folds only).
-    pumas: PUMA id for each of train_rows, for the inner early-stopping split.
-    Returns (model, transforms, history). max_steps: stop after that many optimizer steps
-    (for timing runs)."""
+               seed=0, log=print, max_steps=None):
+    """Train one model on fit_rows, stopping early on stop_rows (the split file's fit and
+    stop roles for the fold). seed: initialization and batch order only (the data
+    partition is the split file's). Returns (model, transforms, history). max_steps: stop
+    after that many optimizer steps (for timing runs)."""
+    fit_rows, stop_rows = np.asarray(fit_rows), np.asarray(stop_rows)
+    if len(stop_rows) == 0 or len(fit_rows) == 0:
+        raise ValueError("train_fold needs fitting rows and early-stopping rows")
+    if np.intersect1d(fit_rows, stop_rows).size:
+        raise ValueError("fitting and early-stopping rows overlap")
     keras.utils.set_random_seed(seed)
-    inner = inner_split(pumas, inner_frac, seed)
-    fit_rows, stop_rows = train_rows[~inner], train_rows[inner]
     mu_x, mult = input_transform(X, fit_rows, width, gamma, scale_fn)
     mu_y, sd_y = target_transform(Y, fit_rows)
     V = Y.shape[1]
@@ -194,8 +182,7 @@ def train_fold(X, Y, u, train_rows, pumas, *, width=3072, gamma=1.0, scale_fn,
     transforms = {"mu_x": mu_x, "mult": mult, "mu_y": mu_y, "sd_y": sd_y,
                   "width": width, "gamma": gamma, "best_inner_loss": best,
                   "best_epoch": int(np.argmin([h["inner_loss"] for h in history]) + 1),
-                  "n_fit": int(len(fit_rows)), "n_inner": int(len(stop_rows)),
-                  "inner_pumas": sorted(set(np.asarray(pumas)[inner].tolist()))}
+                  "n_fit": int(len(fit_rows)), "n_stop": int(len(stop_rows))}
     return model, transforms, history
 
 

@@ -3,28 +3,40 @@
 buffer_correlogram.py -- chooses U4's buffer k (build_splits.py --buffer-k) from a
 residual correlogram of the chunked-penalty ridge baseline on MIND (D8). Issue #28.
 
-The rule (U4, Overleaf notes): out-of-fold residuals of chunked-penalty ridge on MIND
-from 5-fold CV over random training tracts, averaged over training targets with the U2
-weights; take the smallest k at which neighbors' residual correlation falls below 0.1.
+The rule (U4, Overleaf notes; D14 in docs/design-decisions.md): out-of-fold residuals of
+chunked-penalty ridge on MIND from 5-fold CV over random training tracts, averaged over
+training targets with the U2 weights (D12: uniform); take the smallest k at which
+neighbors' residual correlation falls below 0.1.
+
+The pool (--pool) never includes the held-out PUMAs, which are the test set:
+  outside-held-out (default; the one for choosing k)  every filtered tract outside the
+      held-out PUMAs of --split-file: its training and buffer tracts. build_splits.py
+      draws the held-out PUMAs before it uses k (they depend only on --seed and
+      --puma-holdout-frac), so any split built with the final seed and fraction gives
+      the same pool, whatever its --buffer-k. No circularity, and no test tract enters.
+      Buffer tracts are used here because the buffer itself depends on k; they are not
+      test tracts, and no held-out tract is ever a pair partner.
+  train       that split's training tracts only: a self-consistency check of its k
+      (holes around the held-out PUMAs remove some neighbor pairs).
+  all         every filtered tract, held-out PUMAs INCLUDED: uses test tracts' targets,
+      so it is for comparison with earlier runs only, never for choosing k.
 
 What it does:
-  1. Loads the pool (data.py): by default every filtered tract, since k has to be chosen
-     before the split exists (there are no test states since issue #34); with
-     --split-file, that split's training tracts. Each pool tract goes in one of
-     --random-folds random folds (seeded), as run_ridge_baseline.py --cv random does.
+  1. Loads the pool (data.py). Each pool tract goes in one of --random-folds random
+     folds (seeded), as run_ridge_baseline.py --cv random does.
   2. Cross-validates the ridge configurations (default D6's 11; --widths/--gammas to
-     restrict), picks the configuration with the highest U2-weighted pooled R^2, and for
+     restrict), picks the configuration with the highest weighted pooled R^2, and for
      each fold and target the alpha chosen on the other folds (held-out-fold selection).
   3. Refits at those choices and predicts each tract from the fit on the other folds:
      out-of-fold residuals = observed - predicted, per target.
   4. For neighbor rank j = 1..--kmax (j-th nearest tract out of ALL tracts, the same
      neighbors build_splits.py's buffer drops), the Pearson correlation between each
-     training tract's residual and its j-th neighbor's, per target; then the U2-weighted
-     mean over targets. See correlogram.py.
+     pool tract's residual and its j-th neighbor's (when the neighbor is also in the
+     pool), per target; then the weighted mean over targets. See correlogram.py.
   5. k = the smallest rank whose correlation is below --cutoff (default 0.1); also
      reported at --check-cutoffs (default 0.05, 0.2) to show how much the cutoff matters.
 
-Run it over all filtered tracts (the default; no split file needed):
+Run it on the shared split (any --buffer-k; built with the final seed and fraction):
 
     cd src/modeling
     python buffer_correlogram.py --dry-run
@@ -32,13 +44,14 @@ Run it over all filtered tracts (the default; no split file needed):
     # faster: one configuration instead of D6's 11 (k barely depends on it; say so)
     python buffer_correlogram.py --widths 3072
 
-then rebuild the split with the k it reports:
+then, if k changed, rebuild the split with the k it reports and update TUNED_BUFFER_K
+in build_splits.py and D14 together:
 
     cd ../data_retrieval
     python build_splits.py --buffer-k <k>
 
-Output, in data/runs/<run id>/artifacts/ (run id: UTC time, "buffer-k", split label,
-random suffix):
+Output, in data/runs/<run id>/artifacts/ (run id: UTC time, "buffer-k", the pool --
+outside, train or all -- and a random suffix):
     report.txt         k at each cutoff, the curve, the ridge configuration used
     correlogram.csv    one row per rank: weighted correlation, per-family correlations,
                        pairs used, share of neighbors in the training pool, median and
@@ -76,14 +89,20 @@ DEFAULT_ALL_TRACTS = D.PROCESSED / "ACS" / "acs_tracts_all.parquet"
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--split-file", type=Path,
-                   help="use this split's training tracts as the pool (its held-out PUMAs and "
-                        "buffer drop out of the correlogram); default: every filtered tract")
+    p.add_argument("--split-file", type=Path, default=D.PROCESSED / "splits" / "splits.parquet",
+                   help="a build_splits.py split with the final --seed and --puma-holdout-frac "
+                        "(any --buffer-k): its held-out PUMAs are left out of the pool")
+    p.add_argument("--pool", choices=["outside-held-out", "train", "all"],
+                   default="outside-held-out",
+                   help="outside-held-out (default, for choosing k): training + buffer tracts; "
+                        "train: training tracts only (a self-consistency check); all: every "
+                        "filtered tract, test tracts included (comparison only)")
     p.add_argument("--random-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0, help="seed for the random folds")
     p.add_argument("--widths", help="truncation configurations (see run_ridge_baseline.py)")
     p.add_argument("--gammas", help="penalty configurations (see run_ridge_baseline.py)")
-    p.add_argument("--weights", choices=["table", "uniform"], default="table")
+    p.add_argument("--weights", choices=["uniform", "table"], default="uniform",
+                   help="averaging over targets (U2/D12: uniform; table only as a sensitivity check)")
     p.add_argument("--kmax", type=int, default=200, help="largest neighbor rank to compute")
     p.add_argument("--cutoff", type=float, default=0.1)
     p.add_argument("--check-cutoffs", default="0.05,0.2",
@@ -106,20 +125,42 @@ def main():
     cutoffs = [args.cutoff] + [c for c in parse_list(args.check_cutoffs) or [] if c != args.cutoff]
 
     t_start = time.time()
+    if args.pool != "all" and not args.split_file.exists():
+        sys.exit(f"no split file {args.split_file}: build one with build_splits.py (any "
+                 "--buffer-k; the held-out PUMAs don't depend on it), or pass --split-file")
     with tempfile.TemporaryDirectory() as tmp:
-        split_file = args.split_file
-        if split_file is None:  # every filtered tract in the pool; folds are redrawn below
-            g = pd.read_parquet(args.tracts, columns=["GEOID"])["GEOID"].astype(str)
-            split_file = Path(tmp) / "all_train.parquet"
-            pd.DataFrame({"GEOID": g, "split": "train",
-                          "cv_fold": np.arange(len(g)) % 2}).to_parquet(split_file, index=False)
+        # The loader's "train" role marks the pool; the CV folds are redrawn below, so the
+        # temporary split's folds are placeholders.
+        if args.pool == "train":
+            split_file = args.split_file
+        else:
+            if args.pool == "all":
+                g = pd.read_parquet(args.tracts, columns=["GEOID"])["GEOID"].astype(str)
+                sp = pd.DataFrame({"GEOID": g, "split": "train"})
+            else:
+                sp = D.read_split_file(args.split_file)
+                sp["split"] = np.where(sp["role"] == "heldout", "held_out_puma", "train")
+            tr_ = (sp["split"] == "train").to_numpy()
+            sp["cv_fold"] = np.where(tr_, np.cumsum(tr_) % 2, -1)
+            split_file = Path(tmp) / "pool.parquet"
+            sp[["GEOID", "split", "cv_fold"]].to_parquet(split_file, index=False)
         ds = D.load_dataset(split_file, tracts_path=args.tracts, variables_path=args.variables,
                             cache_path=args.cache, weights=args.weights,
-                            allow_incomplete_build=args.allow_incomplete_build)
-    source = "file" if args.split_file else "all"
-    ds.info["split"] = ({"source": "all filtered tracts"} if source == "all"
-                        else ds.info["split"])
-    label = source
+                            allow_incomplete_build=args.allow_incomplete_build,
+                            eval_only_headline=False)   # U4 averages over training targets
+    source = args.pool
+    ds.info["split"] = {"pool": args.pool,
+                        "split_file": None if args.pool == "all" else str(args.split_file),
+                        "split_sha256": None if args.pool == "all" else D.sha256_file(args.split_file)}
+    label = {"outside-held-out": "outside", "train": "train", "all": "all"}[source]
+    pool_desc = {
+        "outside-held-out": (f"every filtered tract outside the held-out PUMAs of "
+                             f"{args.split_file} (training + buffer tracts; the held-out "
+                             "PUMAs don't depend on k, so neither does this pool)"),
+        "train": (f"training tracts of {args.split_file} (held-out PUMAs and buffer left "
+                  "out; a self-consistency check of that split's k)"),
+        "all": ("every filtered tract, held-out PUMAs INCLUDED (uses test tracts: for "
+                "comparison only, NOT for choosing k)")}[source]
     rows = ds.rows("train")
     if not (ds.tracts["role"].to_numpy()[rows] == "train").all():
         sys.exit("internal error: non-train tracts in the training pool; nothing was run")
@@ -135,16 +176,13 @@ def main():
     allp = pd.read_parquet(args.all_tracts, columns=["GEOID", "lat", "lon"])
     allp["GEOID"] = allp["GEOID"].astype(str)
 
-    print(f"Pool: {'every filtered tract' if source == 'all' else args.split_file}; "
+    print(f"Pool: {pool_desc}; "
           f"{len(rows):,} tracts in {args.random_folds} random "
           f"folds (seed {args.seed}); {len(ds.targets)} targets ({args.weights} weights), "
           f"{len(patterns)} missingness patterns; configurations: "
           + ", ".join(f"w{wd}/g{g:g}" for wd, g in configs))
     print(f"Neighbors: ranks 1..{args.kmax} among {len(allp):,} tracts ({args.all_tracts}); "
           f"cutoffs {cutoffs}")
-    if source == "file":
-        print("Note: a split file's held-out PUMAs and buffer aren't in the pool, so their "
-              "neighbors drop out of the correlogram; the default pool is every filtered tract.")
 
     if args.dry_run:
         e = time_one_eigh(d)
@@ -230,14 +268,15 @@ def main():
                 + (", crosses back above the cutoff" if tail >= c else "") + ")")
 
     lines = [f"Buffer k from the residual correlogram (U4): {run_id}",
-             ("Pool: every filtered tract (no split file)" if source == "all" else
-              f"Pool: training tracts of {args.split_file} (held-out PUMAs and buffer left out)"),
+             f"Pool: {pool_desc}",
              f"Ridge (D8) on MIND, {args.random_folds} random folds (seed {args.seed}) over "
              f"{len(rows):,} training-pool tracts; configuration width {config[0]}, gamma "
              f"{config[1]:g} (highest of {len(configs)}, weighted pooled R^2 {scores[best_c]:.4f}); "
              "alpha per fold and target chosen on the other folds",
-             f"Residual correlation with the j-th nearest tract (of all {len(allp):,}), "
-             f"{len(ds.targets)} targets, {args.weights} (U2) weights",
+             f"Residual correlation with the j-th nearest tract (of all {len(allp):,}; pairs "
+             f"only where both are in the pool), {len(ds.targets)} targets, {args.weights} "
+             f"weights" + (" (D12)" if args.weights == "uniform" else
+                           " (NOT D12's: a sensitivity check)"),
              "", f"Cutoff {args.cutoff:g}: {kdesc(args.cutoff)}"]
     lines += [f"Cutoff {c:g}: {kdesc(c)}" for c in cutoffs[1:]]
     lines += ["  (the rank that first falls below the cutoff is itself buffered, so the nearest "
@@ -248,9 +287,13 @@ def main():
     for j in show:
         lines.append(f"{j:>4}  {curve[j - 1]:.3f}  {np.median(km[:, j - 1]):>9.2f}  "
                      f"{in_pool[j - 1]:>7.2f}" + "".join(f"  {fam_curves[f][j - 1]:>10.3f}" for f in fams))
-    if k is not None:
-        lines += ["", "Rebuild the split with it (from src/data_retrieval/):",
+    if k is not None and source == "outside-held-out" and args.weights == "uniform":
+        lines += ["", "If this differs from build_splits.py's TUNED_BUFFER_K, rebuild the split "
+                      "with it (from src/data_retrieval/) and update TUNED_BUFFER_K and D14 together:",
                   f"  python build_splits.py --buffer-k {k}"]
+    elif k is not None:
+        lines += ["", "Not the decision run (needs --pool outside-held-out and uniform weights): "
+                      "don't rebuild the split from this k."]
     lines += ["", f"Artifacts: {out}"]
     text = "\n".join(lines)
     (out / "report.txt").write_text(text + "\n")

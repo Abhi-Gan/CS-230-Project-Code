@@ -14,7 +14,10 @@ What it returns (a Dataset):
     Y        transformed targets, float64, same row order (N x V); NaN = missing. Rates
              stay as proportions; medians and population density are logged (values <= 0
              become NaN), per variables.csv's transform column
-    targets  one row per target: variable_id, table, family, kind, transform, weight
+    targets  one row per target: variable_id, table, family, kind, transform, is_training,
+             is_headline, weight. Training targets are variables.csv's is_target rows; evaluation-only
+             targets (is_training False) are headline variables that aren't training
+             targets, i.e. subtotals (D15): scored, never trained on, weight 0
     info     provenance: input paths and hashes, BUILD_INFO settings, cache manifest,
              split source
 
@@ -37,8 +40,15 @@ Split file (C4) format: build_splits.py's actual output, a parquet or CSV with:
     GEOID     11-digit string
     split     "train", "held_out_puma" or "buffer"
     cv_fold   0-indexed fold for train rows; -1 for every other row
+    fold0..fold<K-1>  each tract's role in that fold (D14): val, gap (the fold buffer),
+              stop and stop_gap (the MLP's early-stopping set and its buffer), fit;
+              "out" outside the training pool. Optional for loading (the buffer
+              correlogram doesn't need them); every training run requires them
+              (Dataset.fold_roles refuses a split without).
 read_split_file() remaps the split column to this module's internal role/ROLES
-vocabulary ("train", "heldout", "buffer"); cv_fold passes through as is. If
+vocabulary ("train", "heldout", "buffer"); cv_fold and the role columns pass through as
+is. The loader refuses roles that disagree with cv_fold (a tract is "val" exactly in its
+own fold), roles outside the training pool, and folds without stop or fit tracts. If
 build_splits.py's columns change again, change only read_split_file().
 Tracts in the file that aren't filtered tracts are ignored.
 
@@ -51,11 +61,13 @@ same kind of gap as the held-out evaluation. There's a single split source now
 (split_file); for fast iteration, point it at build_small_subset.py's output instead of
 using a separate dev-split code path.
 
-U2 target weights, for averaging R^2 across targets in reports (not the model's training
-loss -- D12 in docs/design-decisions.md covers that, uniform, separately): "table"
-(default; each table's targets share one unit of weight, so a median or population
-density counts as a table of its own) or "uniform" (every target counts equally).
-Weights are normalized to sum to 1 over the targets in use.
+Target weights (U2, decided in D12 of docs/design-decisions.md), for averaging R^2 across
+targets in reports and the D6 metric: "uniform" (the default and D12's choice: every
+target counts equally; D6 says the metric uses the same weights as the loss, which D12
+makes uniform) or "table" (each table's targets share one unit, so a median or population
+density counts as a table of its own; a sensitivity check only). Weights are normalized
+to sum to 1 over the targets in use. The MLP's training loss takes its weights from the
+training-target variant instead (target_variants.py; the main design is uniform).
 """
 from __future__ import annotations
 
@@ -91,6 +103,22 @@ class Dataset:
         """Row indices with the given role."""
         return np.flatnonzero(self.tracts["role"].to_numpy() == role)
 
+    @property
+    def fold_columns(self) -> list:
+        """The split file's per-fold role columns (fold0..fold<K-1>); empty for a split
+        built before fold buffers."""
+        return sorted((c for c in self.tracts.columns if FOLD_COL.fullmatch(c)),
+                      key=lambda c: int(c[4:]))
+
+    def fold_roles(self, rows: np.ndarray) -> np.ndarray:
+        """(len(rows), K) array of each row's role in each fold: val, gap, stop, stop_gap,
+        fit (out for non-training rows). Raises if the split has no per-fold roles."""
+        cols = self.fold_columns
+        if not cols:
+            raise LoadError("this split has no per-fold roles (fold buffers and early-stopping "
+                            "sets, D14): rebuild it with the current build_splits.py")
+        return self.tracts[cols].to_numpy(dtype=object)[rows]
+
 
 class LoadError(RuntimeError):
     """An input that would silently corrupt results; the message says how to fix it."""
@@ -123,7 +151,8 @@ def transform_targets(raw: pd.DataFrame, targets: pd.DataFrame) -> np.ndarray:
 
 
 def target_weights(targets: pd.DataFrame, scheme: str) -> np.ndarray:
-    """U2 weights over the targets in use, summing to 1."""
+    """Target weights over the targets in use, summing to 1 (U2/D12: "uniform"; "table" is a
+    sensitivity check)."""
     if scheme == "uniform":
         w = np.ones(len(targets))
     elif scheme == "table":
@@ -133,21 +162,34 @@ def target_weights(targets: pd.DataFrame, scheme: str) -> np.ndarray:
     return w / w.sum()
 
 
-def read_targets(variables: Path, exclude_families=(), weights: str = "table") -> pd.DataFrame:
-    v = pd.read_csv(variables)
+def read_targets(variables: Path, exclude_families=(), weights: str = "uniform",
+                 eval_only_headline: bool = True) -> pd.DataFrame:
+    """Training targets (is_target), plus, with eval_only_headline, every headline variable
+    that isn't one (a subtotal such as the foreign-born share): scored, never trained on
+    (D15). Column is_training tells them apart; the report weights cover training
+    targets only (evaluation-only targets get weight 0, so they stay out of the
+    all-target averages and the D6 metric)."""
+    v = pd.read_csv(variables, dtype={"variable_id": str, "table": str})
     need = {"variable_id", "table", "family", "kind", "transform", "is_target"}
     if not need <= set(v.columns):
         raise LoadError(f"{variables.name} lacks columns {sorted(need - set(v.columns))}")
-    is_t = v["is_target"].astype(str).str.lower().eq("true")
-    t = v.loc[is_t, ["variable_id", "table", "family", "kind", "transform"]].reset_index(drop=True)
+    flag = lambda c: (v[c].astype(str).str.lower().eq("true") if c in v.columns  # noqa: E731
+                      else pd.Series(False, index=v.index))
+    is_t = flag("is_target")
+    extra = flag("is_headline") & ~is_t if eval_only_headline else pd.Series(False, index=v.index)
+    t = v.loc[is_t | extra, ["variable_id", "table", "family", "kind", "transform"]].copy()
+    t["is_training"] = is_t[is_t | extra].to_numpy()
+    t["is_headline"] = flag("is_headline")[is_t | extra].to_numpy()
+    t = t.reset_index(drop=True)
     unknown = sorted(set(exclude_families) - set(t["family"]))
     if unknown:
         raise LoadError(f"--exclude-family {unknown} matches no target family; families are "
                         f"{sorted(t['family'].unique())}")
     t = t[~t["family"].isin(exclude_families)].reset_index(drop=True)
-    if t.empty:
+    if not t["is_training"].any():
         raise LoadError("no targets left")
-    t["weight"] = target_weights(t, weights)
+    t["weight"] = 0.0
+    t.loc[t["is_training"], "weight"] = target_weights(t[t["is_training"]], weights)
     return t
 
 
@@ -155,6 +197,8 @@ def read_targets(variables: Path, exclude_families=(), weights: str = "table") -
 # splits
 # ---------------------------------------------------------------------------------------
 SPLIT_TO_ROLE = {"train": "train", "held_out_puma": "heldout", "buffer": "buffer"}
+FOLD_COL = re.compile(r"fold\d+")
+FOLD_ROLES = ("val", "gap", "stop", "stop_gap", "fit")  # "out" outside the training pool
 
 
 def read_split_file(path: Path) -> pd.DataFrame:
@@ -168,14 +212,15 @@ def read_split_file(path: Path) -> pd.DataFrame:
         raise LoadError(f"split file {path.name} lacks columns {sorted(missing)}; see the "
                         "split-file format in data.py (adapt read_split_file to "
                         "build_splits.py's output)")
-    df = df[["GEOID", "split", "cv_fold"]].copy()
+    fcols = sorted((c for c in df.columns if FOLD_COL.fullmatch(c)), key=lambda c: int(c[4:]))
+    df = df[["GEOID", "split", "cv_fold"] + fcols].copy()
     df["GEOID"] = df["GEOID"].astype(str)
     bad = sorted(set(df["split"]) - set(SPLIT_TO_ROLE))
     if bad:
         raise LoadError(f"split file 'split' values {bad} aren't among {sorted(SPLIT_TO_ROLE)}")
     df["role"] = df["split"].map(SPLIT_TO_ROLE)
     df["cv_fold"] = pd.to_numeric(df["cv_fold"], errors="coerce").fillna(-1).astype(int)
-    df = df[["GEOID", "role", "cv_fold"]]
+    df = df[["GEOID", "role", "cv_fold"] + fcols]
     if df["GEOID"].duplicated().any():
         raise LoadError(f"{int(df['GEOID'].duplicated().sum())} GEOIDs repeat in {path.name}")
     return df
@@ -194,6 +239,26 @@ def validate_split(tr: pd.DataFrame, source: str) -> None:
     folds = sorted(tr.loc[train, "cv_fold"].unique())
     if folds != list(range(len(folds))) or len(folds) < 2:
         raise LoadError(f"CV folds must be 0..K-1 with K >= 2; got {folds}")
+    fcols = sorted((c for c in tr.columns if FOLD_COL.fullmatch(c)), key=lambda c: int(c[4:]))
+    if not fcols:
+        return                       # a split from before fold buffers; runs refuse it
+    if fcols != [f"fold{f}" for f in folds]:
+        raise LoadError(f"per-fold role columns {fcols} don't match the CV folds {folds}")
+    R = tr[fcols].to_numpy(dtype=object)
+    bad = sorted(set(R.ravel()) - set(FOLD_ROLES) - {"out"})
+    if bad:
+        raise LoadError(f"unknown per-fold roles {bad}")
+    if (R[~train.to_numpy()] != "out").any():
+        raise LoadError("tracts outside the training pool with a per-fold role")
+    Rt, ft = R[train.to_numpy()], tr.loc[train, "cv_fold"].to_numpy()
+    if not ((Rt == "val") == (ft[:, None] == np.arange(len(fcols))[None, :])).all():
+        raise LoadError("per-fold roles disagree with cv_fold: a tract must be 'val' exactly "
+                        "in its own fold")
+    if (Rt == "out").any():
+        raise LoadError("training tracts marked 'out' in some fold")
+    for f in range(len(fcols)):
+        if not ((Rt[:, f] == "stop").any() and (Rt[:, f] == "fit").any()):
+            raise LoadError(f"fold {f} has no early-stopping or no fitting tracts")
 
 
 # ---------------------------------------------------------------------------------------
@@ -255,7 +320,7 @@ def check_cache_reports(cache: Path) -> dict:
 # ---------------------------------------------------------------------------------------
 def load_dataset(split_file: Path, tracts_path: Path = DEFAULT_TRACTS,
                  variables_path: Path = DEFAULT_VARIABLES, cache_path: Path = DEFAULT_CACHE,
-                 exclude_families=(), weights: str = "table",
+                 exclude_families=(), weights: str = "uniform", eval_only_headline: bool = True,
                  allow_incomplete_build: bool = False, hash_inputs: bool = True) -> Dataset:
     tracts_path, variables_path, cache_path = map(Path, (tracts_path, variables_path, cache_path))
     info = {"tracts": str(tracts_path), "variables": str(variables_path),
@@ -264,7 +329,7 @@ def load_dataset(split_file: Path, tracts_path: Path = DEFAULT_TRACTS,
     info.update(check_build_info(tracts_path, allow_incomplete_build))
     info["cache_reports"] = check_cache_reports(cache_path)
 
-    targets = read_targets(variables_path, exclude_families, weights)
+    targets = read_targets(variables_path, exclude_families, weights, eval_only_headline)
     available = set(pq.ParquetFile(tracts_path).schema.names)
     lacking = [c for c in TRACT_COLS + list(targets["variable_id"]) if c not in available]
     if lacking:
@@ -282,6 +347,8 @@ def load_dataset(split_file: Path, tracts_path: Path = DEFAULT_TRACTS,
     info["split"] = {"source": "file", "path": str(split_file),
                      "sha256": sha256_file(Path(split_file)) if hash_inputs else None}
     tr = tr.merge(split, on="GEOID", how="left", validate="one_to_one")
+    for c in (c for c in split.columns if FOLD_COL.fullmatch(c)):
+        tr[c] = tr[c].fillna("out")
     tr["cv_fold"] = tr["cv_fold"].fillna(-1).astype(int)
     validate_split(tr, info["split"]["source"])
 
@@ -312,5 +379,7 @@ def load_dataset(split_file: Path, tracts_path: Path = DEFAULT_TRACTS,
                           "variables": sha256_file(variables_path),
                           "cache": sha256_file(cache_path)}
     info["n_tracts_by_role"] = tr["role"].value_counts().to_dict()
-    info["n_targets"] = int(len(targets))
+    info["n_targets"] = int(targets["is_training"].sum())
+    info["n_eval_only_targets"] = int((~targets["is_training"]).sum())
+    info["fold_roles"] = bool([c for c in tr.columns if FOLD_COL.fullmatch(c)])
     return Dataset(tracts=tr, X=X, Y=Y, targets=targets, info=info)

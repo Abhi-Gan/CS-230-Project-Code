@@ -26,31 +26,41 @@ Usage:
     python run_ridge_baseline.py ... --widths 64,128,256,512,1024,2048,3072   # D5 curve only
 
 Only training-pool tracts (role "train") are used; held-out-PUMA and buffer tracts are
-never read into a fit or a score. The two kinds of folds:
-    split   the split file's own CV folds: by default PUMA-grouped (U3, issue #34),
-            matching the same kind of geographic gap as the held-out PUMA test
-    random  each training tract assigned to one of --random-folds folds at random
-            (seeded): neighbors of validation tracts are in training, so this measures
-            interpolation; compare it with "split" to show the leakage gap
+never read into a fit or a score. Which targets are scored: the evaluation set
+(run_common.py): the kept training targets of analyze_targets.py's output for this split,
+plus the evaluation-only headline subtotals; pruned targets are never fit or scored
+(--all-targets: every training target, development runs only). Three kinds of folds:
+    split           the split file's PUMA-grouped CV folds with the fold buffer (D14): when
+                    validating fold f, the other folds' tracts among the k nearest of a
+                    fold-f tract are never fit on, so CV faces the same gap as the
+                    held-out-PUMA test. The default, and the number to report
+    split-nobuffer  the same folds without the fold buffer (comparison only)
+    random          each training tract assigned to one of --random-folds folds at random
+                    (seeded): neighbors of validation tracts are in training, so this
+                    measures interpolation (comparison only)
+The three together show the leak the partitioning design removes.
 
 Scores are pooled R^2: per target, 1 - sum(SSE) / sum(SST) over its folds, with SST
 around each fold's own mean (see ridge_cp). Per target and configuration, alpha is
 chosen two ways (see ridge_cp.select): on all folds (optimistic, since the same folds
 choose and score), and per fold on the other folds (closer to honest). Report the
-second; the first shows how much selection inflates it. Means over targets use the U2
-weights (--weights, default "table"); the +- is a jackknife over folds.
+second; the first shows how much selection inflates it. Means over targets use D12's
+weights (--weights, default "uniform"; "table" is a sensitivity check); the +- is a
+jackknife over folds.
 
 Output, in data/runs/<run id>/artifacts/ (run id = UTC time, "ridge", the CV type and a
 random suffix, e.g. 20261109-031500-ridge-split-1a2b3c; like src/poc/'s run folders):
     report.txt       the summary, human-readable
-    summary.csv      one row per configuration: weighted mean pooled R^2 both ways, its
-                     jackknife SE (held-out-fold selection), targets scored, and, for
-                     comparison only, the mean of per-fold R^2 (the unstable old way)
+    summary.csv      one row per configuration: weighted mean pooled R^2 both ways over the
+                     scored training targets, its jackknife SE (held-out-fold selection),
+                     the equal-weight mean over the headline variables, targets scored,
+                     and, for comparison only, the mean of per-fold R^2 (the unstable old way)
     per_target.csv   one row per target: pooled R^2 per configuration (held-out-fold
                      selection), best configuration and its alpha (all-fold selection)
     scores.npz       SSE[fold, configuration, alpha, target], SST[fold, target], the
-                     per-fold R2, n_val, alphas, configs, target ids, weights and folds:
-                     everything needed to recompute the tables
+                     per-fold R2, n_val, alphas, configs, target ids, eval_only and
+                     headline flags, weights and folds: everything needed to recompute the
+                     tables
     run_info.json    provenance: command, inputs and their hashes, BUILD_INFO settings
                      ID, cache manifest, split source, git commit, package versions
 """
@@ -72,6 +82,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import data as D  # noqa: E402
 import ridge_cp as R  # noqa: E402
+import run_common as C  # noqa: E402
 
 
 def parse_list(text, kind=float):
@@ -127,14 +138,19 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--split-file", type=Path, required=True,
                    help="C4 split file (build_splits.py; see data.py for format)")
-    p.add_argument("--cv", choices=["split", "random"], default="split")
+    p.add_argument("--cv", choices=["split", "split-nobuffer", "random"], default="split",
+                   help="split: the split file's PUMA-grouped folds with their fold buffer (D14; "
+                        "the default and the one to report); split-nobuffer: the same folds "
+                        "without it; random: random-tract folds (the last two show the leak "
+                        "the design removes, for the partitioning section)")
     p.add_argument("--random-folds", type=int, default=5)
     p.add_argument("--seed", type=int, default=0, help="seed for --cv random")
     p.add_argument("--widths", help="truncation configurations: comma-separated MIND widths, "
                                     "each at gamma 1 (default, with no --gammas: D6's 11)")
     p.add_argument("--gammas", help="penalty configurations: comma-separated gammas, each at "
                                     "full width")
-    p.add_argument("--weights", choices=["table", "uniform"], default="table")
+    p.add_argument("--weights", choices=["uniform", "table"], default="uniform",
+                   help="how targets are averaged in the report (D12: uniform)")
     p.add_argument("--exclude-family", action="append", default=[],
                    help="leave out a target family (the held-out family of a rotation)")
     p.add_argument("--tracts", type=Path, default=D.DEFAULT_TRACTS)
@@ -146,6 +162,7 @@ def main():
     p.add_argument("--out-root", type=Path, default=D.REPO_ROOT / "data" / "runs")
     p.add_argument("--dry-run", action="store_true",
                    help="print the plan and an estimated time; write nothing")
+    C.add_target_args(p)
     args = p.parse_args()
 
     t_start = time.time()
@@ -153,15 +170,22 @@ def main():
                         cache_path=args.cache, exclude_families=args.exclude_family,
                         weights=args.weights, allow_incomplete_build=args.allow_incomplete_build)
     rows = ds.rows("train")
-    if args.cv == "split":
+    tset = C.target_setup(ds, args)
+    cols = tset["cols"]
+    Y = ds.Y[:, cols]
+    tg = ds.targets.iloc[cols].reset_index(drop=True)
+    exclude = None
+    if args.cv in ("split", "split-nobuffer"):
         folds = ds.tracts["cv_fold"].to_numpy()[rows]
+        if args.cv == "split":
+            exclude = C.fold_setup(ds, rows)["gap"]
     else:
         folds = random_folds(len(rows), args.random_folds, args.seed)
     if not (ds.tracts["role"].to_numpy()[rows] == "train").all():  # never heldout/buffer
         sys.exit("internal error: non-train tracts in the training pool; nothing was run")
     d = ds.X.shape[1]
     configs = build_configs(d, parse_list(args.widths, int), parse_list(args.gammas, float))
-    patterns = R.missingness_patterns(ds.Y[rows])
+    patterns = R.missingness_patterns(Y[rows])
     K = int(folds.max()) + 1
 
     print(f"Split: {args.split_file}")
@@ -170,8 +194,11 @@ def main():
         sel = rows[folds == f]
         pm = ds.tracts["puma_id"].to_numpy()[sel]
         print(f"  fold {f}: {len(sel):,} tracts"
-              + (f", {len(set(pm))} PUMAs" if args.cv == "split" else ""))
-    print(f"Targets: {len(ds.targets)} ({args.weights} weights), {len(patterns)} missingness "
+              + (f", {len(set(pm))} PUMAs" if args.cv != "random" else "")
+              + (f"; fit on {int((folds != f).sum() - exclude[f].sum()):,} (fold buffer drops "
+                 f"{int(exclude[f].sum()):,})" if exclude is not None else ""))
+    print(f"Targets: {tset['label']}")
+    print(f"{len(cols)} targets scored ({args.weights} weights), {len(patterns)} missingness "
           f"patterns; inputs {d}-d; configurations: "
           + ", ".join(f"w{w}/g{g:g}" for w, g in configs))
 
@@ -188,10 +215,11 @@ def main():
               "Dry run: nothing written.")
         return
 
-    cv = R.cross_validate(ds.X, ds.Y, rows, folds, configs)
+    cv = R.cross_validate(ds.X, Y, rows, folds, configs, exclude=exclude)
     sel = R.select(cv["sse"], cv["sst"])
     old_way = R.mean_of_folds(cv["r2"], sel["heldout_alpha_index"])
-    w = ds.targets["weight"].to_numpy()
+    w = tset["weights"]   # report weights over the scored training targets; 0 if evaluation-only
+    is_tr = tg["is_training"].to_numpy(bool)
 
     summary = []
     for c, (wd, g) in enumerate(configs):
@@ -200,7 +228,8 @@ def main():
                         "se_jackknife": R.jackknife_se(sel["heldout_sse"][:, c], sel["heldout_sst"][:, c], w),
                         "r2_all_fold_selection": R.weighted_mean(sel["r2_all_folds"][c], w),
                         "r2_mean_of_per_fold_r2": R.weighted_mean(old_way[c], w),
-                        "n_targets_scored": int(np.isfinite(sel["r2_heldout_fold"][c]).sum())})
+                        "r2_headline_mean": C.headline_mean(sel["r2_heldout_fold"][c], tset),
+                        "n_targets_scored": int(np.isfinite(sel["r2_heldout_fold"][c][is_tr]).sum())})
     best_c = int(np.nanargmax([s["r2_heldout_fold_selection"] for s in summary]))
 
     run_id = (datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-ridge-"
@@ -209,8 +238,8 @@ def main():
     out.mkdir(parents=True)
     np.savez(out / "scores.npz", SSE=cv["sse"], SST=cv["sst"], R2=cv["r2"],
              n_val=cv["n_val"], alphas=R.ALPHAS,
-             configs=np.array(configs), target_ids=ds.targets["variable_id"].to_numpy(dtype=str),
-             weights=w, folds=folds)
+             configs=np.array(configs), target_ids=tset["ids"], eval_only=tset["eval_only"],
+             headline=tset["headline"], weights=w, folds=folds)
     with open(out / "summary.csv", "w", newline="") as fh:
         wr = csv.DictWriter(fh, fieldnames=list(summary[0]))
         wr.writeheader()
@@ -218,13 +247,15 @@ def main():
     with open(out / "per_target.csv", "w", newline="") as fh:
         wr = csv.writer(fh)
         cfg_names = [f"r2_w{wd}_g{g:g}" for wd, g in configs]
-        wr.writerow(["variable_id", "table", "family", "weight"] + cfg_names
+        wr.writerow(["variable_id", "table", "family", "weight", "eval_only", "headline"]
+                    + cfg_names
                     + ["best_config_all_folds", "best_alpha_all_folds", "r2_best_all_folds"])
-        for v, row in ds.targets.iterrows():
+        for v, row in tg.iterrows():
             allf = sel["r2_all_folds"][:, v]
             bc = int(np.nanargmax(allf)) if np.isfinite(allf).any() else -1
             ba = R.ALPHAS[sel["best_alpha_index"][bc, v]] if bc >= 0 else float("nan")
-            wr.writerow([row["variable_id"], row["table"], row["family"], f"{row['weight']:.6g}"]
+            wr.writerow([row["variable_id"], row["table"], row["family"], f"{w[v]:.6g}",
+                         not row["is_training"], bool(row["is_headline"])]
                         + [f"{x:.6g}" for x in sel["r2_heldout_fold"][:, v]]
                         + ([f"w{configs[bc][0]}/g{configs[bc][1]:g}", f"{ba:g}",
                             f"{allf[bc]:.6g}"] if bc >= 0 else ["", "", ""]))
@@ -233,6 +264,8 @@ def main():
     import scipy
     info = {"run_id": run_id, "command": sys.argv, "cv": args.cv, "n_folds": K,
             "seed": args.seed if args.cv == "random" else None,
+            "fold_buffer": args.cv == "split", "targets": tset["label"],
+            "target_analysis": tset["provenance"],
             "configs": configs, "alphas": R.ALPHAS.tolist(), "git_commit": git_commit(),
             "versions": {"numpy": np.__version__, "pandas": pd.__version__,
                          "scipy": scipy.__version__, "python": sys.version.split()[0]},
@@ -241,24 +274,29 @@ def main():
 
     lines = [f"Chunked-penalty ridge on MIND (D8): {run_id}",
              f"Split file: {args.split_file}",
-             f"CV: {args.cv}, {K} folds over {len(rows):,} training-pool tracts; "
-             f"{len(ds.targets)} targets, {args.weights} weights",
-             "", "Weighted mean pooled R^2 (each target pooled over folds; alpha per target "
+             f"CV: {args.cv}" + (" (PUMA-grouped folds with the fold buffer, D14)" if args.cv == "split"
+                                 else " (NO fold buffer: a comparison, not the number to report)")
+             + f", {K} folds over {len(rows):,} training-pool tracts",
+             f"Targets: {tset['label']}; {args.weights} weights over the training targets",
+             "", "Weighted mean pooled R^2 over the scored training targets (each target pooled "
+                 "over folds; alpha per target "
                  "by held-out-fold selection, +- jackknife SE over folds; all-fold selection in "
                  "brackets):"]
     for c, s in enumerate(summary):
         lines.append(f"  width {s['width']:>4}, gamma {s['gamma']:>6g}: "
                      f"{s['r2_heldout_fold_selection']:.4f} +- {s['se_jackknife']:.4f} "
                      f"[{s['r2_all_fold_selection']:.4f}]  ({s['n_targets_scored']} targets)"
+                     + (f"; headline mean {s['r2_headline_mean']:.4f}"
+                        if np.isfinite(s['r2_headline_mean']) else "")
                      + ("  <- highest" if c == best_c else ""))
-    fam = ds.targets["family"].to_numpy()
+    fam = tg["family"].to_numpy()
     lines += ["  (\"highest\" is picked on these same folds, so as a single best-configuration "
               "number it is slightly optimistic: say so where it is reported, or list every "
               "configuration)",
               "", f"By family, highest configuration (width {configs[best_c][0]}, gamma "
                   f"{configs[best_c][1]:g}):"]
-    for fm in sorted(set(fam)):
-        m = fam == fm
+    for fm in sorted(set(fam[is_tr])):
+        m = (fam == fm) & is_tr
         lines.append(f"  {fm}: {R.weighted_mean(sel['r2_heldout_fold'][best_c][m], w[m]):.4f} "
                      f"({int(m.sum())} targets)")
     lines += ["", f"Artifacts: {out}"]

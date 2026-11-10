@@ -1,3 +1,10 @@
+DECISION (11/2026): k = 8 (D14 in docs/design-decisions.md; TUNED_BUFFER_K in
+build_splits.py). The runs below are the record: Run 3 gave k = 9 with table weights over
+every filtered tract, held-out PUMAs included (rank 8: 0.102, rank 9: 0.093, so 8 vs. 9
+sits on the 0.1 cutoff); Runs 1-2, on the old locked-states pool, gave k = 8. D14's rule
+uses the pool outside the held-out PUMAs and D12's uniform weights (buffer_correlogram.py's
+defaults now). TODO (Cathy): record here the basis on which the team chose 8.
+
 U4 buffer k from the residual correlogram (issue #28) -- results, 2026-11-09
 ===========================================================================
 
