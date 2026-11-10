@@ -25,7 +25,7 @@ docs/              - design notes, experiment logs, docs/ai-usage-tracker.md
    ```
    pip install -r requirements.txt
    ```
-4. `data/` is gitignored (except `data/README.md`) so large files don't get committed. If you need the MIND model weights, download them yourself (see [`src/test_mind_usage.ipynb`](src/test_mind_usage.ipynb) for the exact download + inference snippet). See [`data/README.md`](data/README.md) for information about the data generation/upload process.
+4. `data/` is gitignored (except `data/README.md`) so large files don't get committed. If you need the MIND model weights, download them yourself (see [`src/notebooks/test_mind_usage.ipynb`](src/notebooks/test_mind_usage.ipynb) for the exact download + inference snippet). See [`data/README.md`](data/README.md) for information about the data generation/upload process.
 
 If you add new packages, regenerate `requirements.txt` with `pip freeze > requirements.txt` before committing, so everyone's venv stays in sync.
 
@@ -52,6 +52,10 @@ src/poc/run_poc.sh
 
 #### Running on EC2
 See [Running a Job on an EC2 Instance](docs/AWS-Setup.md#running-a-job-on-an-ec2-instance) in `docs/AWS-Setup.md`.
+
+### Training (EC2)
+
+See [Running Training](src/modeling/README.md#running-training-ec2) in `src/modeling/` to train the baselines and the MLP and get stats.
 
 ## AI Usage
 AI coding agents working in this repo (Claude Code, Codex, etc.) are expected to log its own usage in [`docs/ai-usage-tracker.md`](docs/ai-usage-tracker.md) to assist with AI disclosure (see [`AGENTS.md`](AGENTS.md)). If you're a human and the agent you're using doesn't do this automatically, prompt it to.

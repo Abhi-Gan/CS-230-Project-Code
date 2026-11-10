@@ -19,6 +19,9 @@ The data folder is organized into the following subfolders:
   - `mind_embeddings_dryrun/` - test output of `build_mind_cache.py --limit`/`--dry-run`; not for training
   - `splits/` - train/valid/test split assignment: held-out PUMAs, buffer and
     PUMA-grouped CV folds from `build_splits.py` (issue #34)
+- `processed-small/` - fast-iteration subset of `processed/` (`build_small_subset.py`),
+  mirroring the same layout; also uploaded to S3 at `s3://cs-230-data/processed-small/`
+  so teammates don't each have to regenerate it locally
 - `scratch/` - local test output (e.g. `acs_slice.py` run on its own); not part of the
   pipeline and not uploaded to S3
 - `poc/` - throwaway data for `src/poc/` only, not part of the real pipeline (see root [`README.md`](../README.md))

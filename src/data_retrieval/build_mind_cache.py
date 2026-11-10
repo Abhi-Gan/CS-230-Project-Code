@@ -9,7 +9,7 @@ from (D1-D11); the input-width sweep (D5) is just truncation of this cache.
 
 If the MIND ONNX weights aren't already in data/mind_weights/ (e.g. on a fresh EC2
 checkout, since data/ is gitignored), they're downloaded from Hugging Face
-automatically, same as src/test_mind_usage.ipynb does.
+automatically, same as src/notebooks/test_mind_usage.ipynb does.
 
 Usage:
     # quick timed test: first N points only, always written to mind_embeddings_dryrun/
