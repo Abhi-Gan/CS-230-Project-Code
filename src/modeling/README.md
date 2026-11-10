@@ -30,22 +30,19 @@ never be committed.)
    Each report records the SHA-256 of the cache it checked. The loader refuses a cache
    whose current report says FAIL, warns about one without a current check report, and
    ignores (with a warning) a report written for a different cache file.
-3. A split, one of three:
-   - `--test-states-file`: the lock from `src/data_retrieval/pick_test_states.py`. Use this
-     for the milestone. CV folds are built here by U3's rule, without held-out PUMAs, so
-     the training pool is about 10% larger than in the final split.
-   - `--split-file`: the C4 split file from `build_splits.py` (PR #26), for the final
-     experiments.
-   - `--dev-test-states`: placeholder states, for development only. Choose nothing from
-     its results, since the real test states may be among its training states.
+3. A split file from `build_splits.py` (issue #34): held-out PUMAs + buffer, PUMA-grouped
+   CV folds over what's left. For fast iteration, point `--split-file`, `--tracts` and
+   `--cache` at `build_small_subset.py` + `build_splits.py`'s small output instead, with
+   `--allow-incomplete-build` (a subset build's `BUILD_INFO.txt` says SUBSET).
 
 ## Running the ridge baseline
 
     cd src/modeling
-    python run_ridge_baseline.py --dev-test-states 04,13,17,37,42 --dry-run   # plan + time estimate
-    python run_ridge_baseline.py --dev-test-states 04,13,17,37,42             # dev run
-    python run_ridge_baseline.py --test-states-file ../../data/processed/splits/test_states.json
+    python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet --dry-run
     python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet
+    python run_ridge_baseline.py --split-file ../../data/processed-small/splits/splits.parquet \
+        --tracts ../../data/processed-small/ACS/acs_tracts_filtered.parquet \
+        --cache ../../data/processed-small/mind_embeddings/mind_cache.npz --allow-incomplete-build
     python run_ridge_baseline.py --split-file ... --cv random                 # random-tract folds
     python run_ridge_baseline.py ... --widths 64,128,256,512,1024,2048,3072   # D5 curve only
     python run_ridge_baseline.py ... --widths 3072 --gammas 10                # 2 configurations
@@ -62,16 +59,11 @@ one core with ~15 patterns, and less on a multi-core laptop. `--dry-run` times o
 eigendecomposition on your machine and estimates the run; at full scale its estimate
 was within 3% of the measured time.
 
-For `--test-states-file` and `--dev-test-states`, the CV folds are built here by U3's
-greedy rule: `--n-folds` (default 5) and `--fold-seed` (ties only; default 0), recorded in
-`run_info.json`. A `--split-file` brings its own folds. The report marks the
-configuration with the highest score. It is picked on the same folds, so as a single
-"best configuration" number it is slightly optimistic: say so where you report it, or
-list every configuration.
-
-The example dev test states are placeholders, not a proposal. Dev runs are labeled DEV
-in the run folder name and the report. Their split has no held-out PUMAs or buffers
-(U4), so their numbers are for development only.
+The split file brings its own PUMA-grouped folds (build_splits.py), recorded in
+`run_info.json`. The report marks the configuration with
+the highest score. It is picked on the same folds, so as a single "best configuration"
+number it is slightly optimistic: say so where you report it, or list every
+configuration.
 
 **What it fits.** For each target and configuration (D6: widths 64 to 3072 at gamma 1;
 gamma 3, 10, 100, 1000 at full width), ridge with an unpenalized intercept on
@@ -100,12 +92,13 @@ jackknife over folds (each fold left out in turn); with 5 folds it's a rough gui
 `summary.csv` also lists the mean of per-fold R^2 (the unstable old way) for comparison
 only.
 
-**State-grouped vs random folds.** `--cv state` (the default) uses the split's
-state-grouped folds (U3): every validation tract is in a state the fit never saw, the
-same kind of gap as the final test. `--cv random` puts each training tract in a random
-fold, so its neighbors are in training. The gap between the two shows the spatial
-leakage the partitioning design avoids. U4's buffer correlogram also uses random folds
-(#28), but it needs out-of-fold residuals, which this runner doesn't output yet.
+**Split vs random folds.** `--cv split` (the default) uses the split file's own CV
+folds, PUMA-grouped by default (U3): every validation tract is in a PUMA the fit never
+saw, the same kind of gap as the held-out-PUMA test. `--cv random` puts each training
+tract in a random fold, so its neighbors are in training. The gap between the two shows
+the spatial leakage the partitioning design avoids. U4's buffer correlogram also uses
+random folds (#28), but it needs out-of-fold residuals, which this runner doesn't output
+yet.
 
 **Outputs**, in `data/runs/<run id>/artifacts/`:
 - `report.txt`: summary;
@@ -117,19 +110,17 @@ leakage the partitioning design avoids. U4's buffer correlogram also uses random
 
 `data/runs/` isn't in Git. To share a run: `aws s3 cp data/runs/<run id>/ s3://cs-230-data/runs/<run id>/ --recursive`.
 
-## Split-file format (build_splits.py, PR #26)
+## Split-file format (build_splits.py, issue #34)
 
 A parquet or CSV with:
 - `GEOID`;
-- `split`: `train`, `held_out_puma`, `buffer` or `test_state`;
+- `split`: `train`, `held_out_puma` or `buffer`;
 - `cv_fold`: 0..K-1 for train rows, -1 otherwise.
 
 `read_split_file()` in `data.py` maps the split values to the loader's internal roles; if
 `build_splits.py` changes its columns, that function is the only place to adapt. The
 loader refuses:
-- a split file whose test states differ from the locked ones in
-  `data/processed/splits/test_states.json` (it warns if there's no lock file);
-- a filtered tract without a role, or a train tract in a test state;
+- a filtered tract without a role;
 - a train tract without a fold, or a non-train tract with one.
 
 ## Not here yet
