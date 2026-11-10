@@ -50,6 +50,21 @@ never be committed.)
    `--all-targets` skips it for development runs (it scores every training target and
    says so; not for reporting).
 
+## Running Training (EC2)
+
+Once "Before a run"'s prerequisites are done, run everything for a milestone (the
+ridge baseline's three CV comparisons and the MLP's main design) in one unattended job
+on EC2 (suggested reading: [Running a Job on an EC2 Instance](../../docs/AWS-Setup.md#running-a-job-on-an-ec2-instance)):
+
+    cd src/modeling
+    tmux new -s training
+    ./run_training.sh ; sudo shutdown -h now
+
+`run_training.sh` uploads `data/runs/` to S3 at the end regardless of whether any run
+failed, so a crash partway through doesn't lose what already finished. It's a
+convenience wrapper for the commands below while the pipeline is still being built;
+once it's stable it may make more sense to launch each script separately instead.
+
 ## Running the ridge baseline
 
     cd src/modeling
