@@ -45,15 +45,18 @@ All scripts live in `src/data_retrieval/`. Run them in this order:
 | 2 | `tract_points.py` | `processed/ACS/acs_tracts_all.parquet` | `processed/ACS/tract_points.csv` (GEOID, lat, lon, point_source, exclude — for the MIND cache) |
 | 3 | `build_mind_cache.py` | `processed/ACS/tract_points.csv`, `processed/ACS/acs_tracts_filtered.parquet` (coverage check), `mind_weights/` (downloaded if missing) | `processed/mind_embeddings/mind_cache.npz` (GEOID, embedding, coordinates, manifest), `mind_cache_manifest.json`, `mind_cache_check.txt`, `mind_cache_report.txt`; with `--spot-check`, only `mind_cache_spotcheck.txt` |
 | 4 *(optional)* | `check_cb_tracts.py` | `processed/ACS/acs_tracts_all.parquet`, `raw/ref/cb_2024_us_tract_500k.zip` (download manually first) | nothing — prints a validation report only |
-| 5 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `processed/ACS/variables.csv` | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
-| 6 | `build_splits.py` | `processed/ACS/acs_tracts_filtered.parquet`, `acs_tracts_all.parquet` | `processed/splits/splits.parquet`, `split_report.txt` (held-out PUMAs + buffer, PUMA-grouped CV folds; issue #34) |
+| 5 | `build_splits.py` | `processed/ACS/acs_tracts_filtered.parquet`, `acs_tracts_all.parquet` | `processed/splits/splits.parquet`, `split_report.txt` (held-out PUMAs + buffer, PUMA-grouped CV folds, per-fold roles; issue #34) |
+| 6 | `analyze_targets.py` | `processed/ACS/acs_tracts_filtered.parquet`, `variables.csv`, `processed/splits/splits.parquet` | `processed/target_analysis/targets.csv` (pruning flags, training-target variant weights), `table_clusters.csv`, `rv_matrix.csv`, `report.txt`, `target_analysis_info.json` |
+| 7 | `select_variables.py` | `processed/ACS/acs_tracts_filtered.parquet`, `variables.csv`, `processed/splits/splits.parquet`, `processed/target_analysis/targets.csv` (the pruning list) | `processed/selection/candidates.csv`, `headline_variables.csv`, `selection_report.txt`; with `--write-variables`, also updates `is_headline` in `processed/ACS/variables.csv` in place |
 | — *(validation, also run by step 3)* | `check_mind_cache.py` | `processed/mind_embeddings/mind_cache.npz`, `processed/ACS/tract_points.csv`, `acs_tracts_filtered.parquet` | `processed/mind_embeddings/mind_cache_check.txt` |
+| — *(validation, read-only)* | `check_splits.py` | `processed/splits/splits.parquet`, `processed/ACS/acs_tracts_all.parquet` | nothing — prints the buffer and fold-buffer guarantees only |
 | — *(lookup helper, not part of the build)* | `tract_geo.py` | `processed/ACS/acs_tracts_all.parquet`, `variables.csv`, `raw/ref/cb_2024_us_tract_500k.zip` | nothing — prints answers to `--summary` / `--point` / `--geoid` queries |
 
 After any rebuild by `acs_national.py` (families, exclusion settings or code changed),
-rerun steps 2 and 5: `tract_points.csv` and the selection outputs are built from the
-national files and are not updated automatically. Step 3 (the MIND cache) is needed again
-only if tract points moved; `check_mind_cache.py` reports any that did. `acs_national.py --check` shows what
+rerun steps 2, 6 and 7: `tract_points.csv`, the target analysis and the selection
+outputs are built from the national files and are not updated automatically. Step 3
+(the MIND cache) is needed again only if tract points moved; `check_mind_cache.py`
+reports any that did. `acs_national.py --check` shows what
 a rebuild would do; see [`src/data_retrieval/README.md`](../src/data_retrieval/README.md#rebuilding).
 A subset run (`--states` or `--tables`) never changes the national files, so the files
 here only ever come from a complete build (all 49 states, every table in `TABLES`).

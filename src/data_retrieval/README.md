@@ -2,17 +2,23 @@
 
 Setup (pip only; conda's pyarrow build is currently broken):
 
-    conda create -n cs230 python=3.12
-    conda activate cs230
-    python -m pip install -r requirements.txt   # from the repo root
+```bash
+conda create -n cs230 python=3.12
+conda activate cs230
+python -m pip install -r requirements.txt   # from the repo root
+```
 
-Build the national tract files (first run ~30–90 min; later runs use the cache):
+Build everything from scratch, in order (`acs_national.py` is the slow one, ~30–90
+min first run; later runs use the cache):
 
-    export CENSUS_API_KEY=your_key   # free: api.census.gov/data/key_signup.html
-    cd src/data_retrieval
-    python acs_national.py
+```bash
+export CENSUS_API_KEY=your_key   # free: api.census.gov/data/key_signup.html
+cd src/data_retrieval
+tmux new -s data-build
+./build_data_from_scratch.sh ; sudo shutdown -h now
+```
 
-Outputs go to `data/processed/ACS/` (not in Git; shared on S3, see [`data/README.md`](../../data/README.md)):
+`acs_national.py`'s outputs go to `data/processed/ACS/` (not in Git; shared on S3, see [`data/README.md`](../../data/README.md)):
 `acs_tracts_all.parquet`, `acs_tracts_filtered.parquet`, `variables.csv`,
 `national_report.txt`, `BUILD_INFO.txt` (build date, settings ID and states combined, so
 anyone opening the folder knows how it was built without digging into git history).
@@ -84,10 +90,12 @@ synthetic Census cache in a temporary folder (offline, about a minute, never tou
 
 ## MIND embedding cache (C3)
 
-    python build_mind_cache.py --limit 1000      # timed test; always a dry run
-    python build_mind_cache.py                   # full build, about 84k tracts
-    python check_mind_cache.py                   # validate a cache (the build runs this)
-    python build_mind_cache.py --spot-check 2000 # compare a cache with MIND re-run
+```bash
+python build_mind_cache.py --limit 1000      # timed test; always a dry run
+python build_mind_cache.py                   # full build, about 84k tracts
+python check_mind_cache.py                   # validate a cache (the build runs this)
+python build_mind_cache.py --spot-check 2000 # compare a cache with MIND re-run
+```
 
 The cache holds each tract's 3072-d embedding (float16 by default; `--dtype float32` if
 the rounding check fails), its GEOID and coordinates, and a manifest recording the
@@ -119,9 +127,11 @@ which isn't in `requirements.txt`, and skips the build tests without it).
 
 ## Held-out PUMAs, buffer, CV folds and fold buffers (C4, D14)
 
-    python build_splits.py --dry-run
-    python build_splits.py            # k = 8 (TUNED_BUFFER_K), 5 folds, seed 0
-    python check_splits.py            # read-only checks of the result
+```bash
+python build_splits.py --dry-run
+python build_splits.py            # k = 8 (TUNED_BUFFER_K), 5 folds, seed 0
+python check_splits.py            # read-only checks of the result
+```
 
 Replaced the earlier locked-test-states design (issue #4) after a preliminary ridge
 baseline showed poor generalization to held-out states. About 10% of PUMAs are held out
@@ -138,8 +148,10 @@ its 8 nearest, and reports what the fold buffers cost. Tests: `python test_split
 
 ## Training-target analysis (D12, D13, D16)
 
-    python analyze_targets.py --dry-run   # code test: target_analysis_dryrun/, DO NOT USE
-    python analyze_targets.py             # after the split, before selection and runs
+```bash
+python analyze_targets.py --dry-run   # code test: target_analysis_dryrun/, DO NOT USE
+python analyze_targets.py             # after the split, before selection and runs
+```
 
 No models; training tracts only. Writes `data/processed/target_analysis/`: each target's
 reliability (U1's statistic), rarity and pruning flag; the main design (pruned, or all
@@ -159,11 +171,13 @@ split file; held-out PUMAs and buffers never enter) and writes
 `data/processed/selection/` (`candidates.csv`, `headline_variables.csv`,
 `selection_report.txt`). Requires `scipy` and the target analysis for the same split.
 
-    # final run, after the national build (Option B), the split and analyze_targets.py
-    python select_variables.py --split-file ../../data/processed/splits/splits.parquet --write-variables
+```bash
+# final run, after the national build (Option B), the split and analyze_targets.py
+python select_variables.py --split-file ../../data/processed/splits/splits.parquet --write-variables
 
-    # code test only: results go to data/processed/selection_dryrun/ and must not be used
-    python select_variables.py --dry-run --only-states 06,48 --split-file ../../data/processed/splits/splits.parquet
+# code test only: results go to data/processed/selection_dryrun/ and must not be used
+python select_variables.py --dry-run --only-states 06,48 --split-file ../../data/processed/splits/splits.parquet
+```
 
 Rules, in order (all command-line options): 0, drop training targets the D12 rule prunes;
 1, missingness <= 5%, where a median's coded tracts (reported only as "3,500+"-style
