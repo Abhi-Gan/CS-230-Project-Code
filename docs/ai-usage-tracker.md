@@ -128,3 +128,44 @@ Claude Code should automatically track AI usage for us to disclose here:
 - Docs: `design-decisions.md`, `data-inventory.md`, both READMEs, `docs/README.md`;
   factual updates to the milestone draft's method description (no results or
   interpretation written).
+
+## 2026-11-09/10 — Claude Code (Sonnet 5), Abhi
+
+- Fixed `mlp.py`/`run_mlp.py`/`test_mlp.py` (PR #37) against a teammate's `mlp v0`
+  push that was itself written against the pre-#34 `data.load_dataset()` signature and
+  grouped early stopping/CV by `state_fips`: renamed the early-stopping grouping from
+  `states`/`inner_states` to `pumas`/`inner_pumas` (PUMA early stopping is meant to
+  mirror the held-out-PUMA evaluation gap, not a state one), dropped the dead
+  `--test-states-file`/`--dev-test-states` args, rewrote `test_mlp.py`'s runner tests
+  against a real split file, and fixed an unrelated `np.trapezoid`/NumPy-version bug
+  blocking verification. Reviewed a teammate's buffer-k PR (#36) for regressions
+  against #34; found none.
+- `src/modeling/README.md`/root `README.md`: added an EC2 training playbook
+  (`run_training.sh`, mirroring `run_poc.sh`'s tmux + chained-shutdown pattern) and
+  tightened the modeling README's prose. Rebuilt both after a teammate's large (27-file)
+  direct-to-`main` push (target analysis, D14 per-fold roles, training-target variants)
+  landed concurrently and changed `run_ridge_baseline.py`/`run_mlp.py`'s CLI; verified
+  no conflict with the merged mlp.py fix.
+- `data/README.md`'s "Data Generation" table had `select_variables.py` running before
+  `build_splits.py`, but `select_variables.py` now reads `analyze_targets.py`'s pruning
+  list, which needs the split first; reordered it and added the missing
+  `analyze_targets.py`/`check_splits.py` rows (PR #40). Fixed a draft
+  `build_data_from_scratch.sh` that had no shebang/exec bit, only ran from one cwd, had
+  no error handling (a failed early step would still reach the shared S3 upload with
+  bad data), and uploaded to a placeholder bucket; verified the fix with `python`/`aws`
+  stubbed out.
+- Diagnosed a stale EC2 instance before a training run: traced an `analyze_targets.py`
+  refusal to `acs_slice.py`'s family-dict fix invalidating `acs_national.py`'s
+  whole-file resumability hash, confirmed via diff that only 4 tables' family labels
+  (not the exclusion threshold) had changed, and caught a stray `--buffer-k 9` split
+  predating the tuned default of 8. Verified `build_splits.py`/`analyze_targets.py`/
+  `check_mind_cache.py`'s real output against the project's own documented invariants
+  (partition sums, the ~38% table-loss-share figure in D12) before green-lighting the
+  training job.
+- Moved `src/test_mind_usage.ipynb` to `src/notebooks/` and updated its two references.
+- Report-writing help: wording and simplification passes on the partitioning-section
+  paragraph, the held-out-PUMA-with-buffer method paragraph, and a results-table
+  caption, plus a quantitative decomposition of the split/split-nobuffer/random $R^2$
+  gap (not committed to this repo).
+- Wrote `src/notebooks/explore_data.ipynb` (visualizes the held-out-PUMA/buffer/train
+  split), plus a follow-up legend fix.
