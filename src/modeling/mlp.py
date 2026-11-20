@@ -27,6 +27,13 @@ stopping is judged on the same kind of gap as validation and the held-out test. 
 tracts in that buffer (stop_gap) are not fit on; the tracts in the fold buffer (gap) never
 reach this module. The weights from the best early-stopping-loss epoch are restored.
 
+Full-information model (D3's upper reference; run_mlp.py --full-info): the same input
+transform, hidden layers, loss, optimizer and early stopping, but no embedding bottleneck
+and no ladder -- one linear head on the last hidden layer predicts every target. Its
+validation R^2 is the most an MLP of this shape gets out of MIND, so comparing it with
+ridge on full MIND and with the Matryoshka probes (ceiling_check.py) says whether a better
+MLP can help: if it barely beats ridge, the limit is the embedding, not the network.
+
 Nothing here reads validation or test tracts: train_fold() gets only the rows it may fit
 on and the early-stopping rows, both from the split file's roles for the fold.
 """
@@ -90,6 +97,27 @@ class MatryoshkaMLP(keras.Model):
         return z, [head(z[:, :m]) for head, m in zip(self.heads, self.ladder)]
 
 
+class FullInfoMLP(keras.Model):
+    """MIND -> hidden layers -> all targets, no bottleneck (D3). call() returns
+    (last hidden layer, [predictions]) so train_fold treats it as a one-head ladder."""
+
+    def __init__(self, n_targets: int, hidden=(1024, 1024), dropout: float = 0.1, **kw):
+        super().__init__(**kw)
+        if not hidden:
+            raise ValueError("the full-information MLP needs at least one hidden layer")
+        self.ladder = ()
+        self.body = [keras.layers.Dense(h, activation="gelu", name=f"hidden{i}")
+                     for i, h in enumerate(hidden)]
+        self.drop = keras.layers.Dropout(dropout)
+        self.head = keras.layers.Dense(n_targets, name="head")
+
+    def call(self, x, training=False):
+        h = x
+        for layer in self.body:
+            h = self.drop(layer(h), training=training)
+        return h, [self.head(h)]
+
+
 def matryoshka_loss(preds, y, mask, u):
     """Sum over the ladder of masked, weighted MSE. y, mask: (batch, V) float32 (y is 0
     where mask is 0); u: (V,) target weights."""
@@ -107,11 +135,12 @@ def _batches(n, size, rng=None):
 def train_fold(X, Y, u, fit_rows, stop_rows, *, width=3072, gamma=1.0, scale_fn,
                hidden=(1024, 1024), dim=128, ladder=LADDER, dropout=0.1, lr=1e-3,
                weight_decay=1e-4, batch_size=512, max_epochs=100, patience=10,
-               seed=0, log=print, max_steps=None):
+               seed=0, log=print, max_steps=None, full_info=False):
     """Train one model on fit_rows, stopping early on stop_rows (the split file's fit and
     stop roles for the fold). seed: initialization and batch order only (the data
     partition is the split file's). Returns (model, transforms, history). max_steps: stop
-    after that many optimizer steps (for timing runs)."""
+    after that many optimizer steps (for timing runs). full_info: train FullInfoMLP
+    instead (dim and ladder unused)."""
     fit_rows, stop_rows = np.asarray(fit_rows), np.asarray(stop_rows)
     if len(stop_rows) == 0 or len(fit_rows) == 0:
         raise ValueError("train_fold needs fitting rows and early-stopping rows")
@@ -128,7 +157,8 @@ def train_fold(X, Y, u, fit_rows, stop_rows, *, width=3072, gamma=1.0, scale_fn,
         m = np.isfinite(y).astype(np.float32)
         return x, np.where(m > 0, y, 0.0).astype(np.float32), m
 
-    model = MatryoshkaMLP(V, hidden, dim, ladder, dropout)
+    model = (FullInfoMLP(V, hidden, dropout) if full_info
+             else MatryoshkaMLP(V, hidden, dim, ladder, dropout))
     model(np.zeros((1, width), np.float32))  # build
     opt = keras.optimizers.AdamW(learning_rate=lr, weight_decay=weight_decay)
     opt.exclude_from_weight_decay(var_names=["bias"])
@@ -150,7 +180,7 @@ def train_fold(X, Y, u, fit_rows, stop_rows, *, width=3072, gamma=1.0, scale_fn,
         return [tf.reduce_sum(wm * tf.square(p - y)) for p in preds], tf.reduce_sum(wm)
 
     def inner_loss():
-        sse, den = np.zeros(len(model.ladder)), 0.0
+        sse, den = np.zeros(max(len(model.ladder), 1)), 0.0
         for b in _batches(len(stop_rows), 4096):
             x, y, m = prep(stop_rows[b])
             s, w = eval_loss(x, y, m)
@@ -181,6 +211,7 @@ def train_fold(X, Y, u, fit_rows, stop_rows, *, width=3072, gamma=1.0, scale_fn,
         model.set_weights(best_w)
     transforms = {"mu_x": mu_x, "mult": mult, "mu_y": mu_y, "sd_y": sd_y,
                   "width": width, "gamma": gamma, "best_inner_loss": best,
+                  "full_info": bool(full_info),
                   "best_epoch": int(np.argmin([h["inner_loss"] for h in history]) + 1),
                   "n_fit": int(len(fit_rows)), "n_stop": int(len(stop_rows))}
     return model, transforms, history
@@ -195,3 +226,34 @@ def embed(model, X, rows, transforms, batch=4096):
         z, _ = model(x, training=False)
         out.append(z.numpy())
     return np.concatenate(out) if out else np.zeros((0, model.embed.units), np.float32)
+
+
+def predict(model, X, rows, transforms, batch=4096):
+    """A full-information model's predictions for the given rows, in the targets' own
+    units (float64, len(rows) x V): the head's standardized output mapped back with the
+    fold's training-tract mean and SD."""
+    out = []
+    for a in range(0, len(rows), batch):
+        r = rows[a:a + batch]
+        x = (X[r, :transforms["width"]].astype(np.float32) - transforms["mu_x"]) * transforms["mult"]
+        _, preds = model(x, training=False)
+        out.append(preds[-1].numpy().astype(np.float64))
+    p = np.concatenate(out) if out else np.zeros((0, len(transforms["mu_y"])))
+    return p * transforms["sd_y"].astype(np.float64) + transforms["mu_y"].astype(np.float64)
+
+
+def score_predictions(P, Y):
+    """SSE and SST (around the rows' own mean) per target over the observed values of Y,
+    the way ridge_cp.cross_validate scores a validation fold. NaN where a target has fewer
+    than 2 observed rows; SST 0 where it is constant there. Returns (sse, sst, n)."""
+    obs = np.isfinite(Y)
+    n = obs.sum(axis=0)
+    Y0 = np.where(obs, Y, 0.0)
+    sse = np.where(obs, (P - Y0) ** 2, 0.0).sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = Y0.sum(axis=0) / np.maximum(n, 1)
+    sst = np.where(obs, (Y0 - mean) ** 2, 0.0).sum(axis=0)
+    syy = np.where(obs, Y0 ** 2, 0.0).sum(axis=0)
+    sst = np.where(sst > 1e-12 * np.maximum(syy, 1e-300), sst, 0.0)
+    few = n < 2
+    return np.where(few, np.nan, sse), np.where(few, np.nan, sst), n
