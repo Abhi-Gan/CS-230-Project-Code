@@ -152,6 +152,10 @@ python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.par
 python compare_inputs.py --a ../../data/runs/<single-point ridge run> --b ../../data/runs/<multi-point ridge run>
 ```
 
+The multi-point ridge run can be just the reported configuration (`--widths 3072`, a few
+minutes instead of half an hour): `compare_inputs.py` compares only the configurations
+both runs scored.
+
 Tests: `python test_multipoint_cache.py` (offline; synthetic block groups and a stand-in
 MIND).
 
