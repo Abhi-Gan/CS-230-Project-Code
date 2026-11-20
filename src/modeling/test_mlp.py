@@ -405,6 +405,21 @@ def runner_tests(tmp: Path):
         ok("E10 compare_inputs.py: a run against itself gives b - a = 0 and the gate does not "
            "pass (ridge and Matryoshka, ladder widths only); a ridge run against an MLP run is "
            "refused", good, r1.stdout + r1.stderr + r2.stdout + r2.stderr + r3.stderr)
+        one = rp.root / "ridge_one" / "artifacts"
+        one.mkdir(parents=True)
+        shutil.copy(Path(rdir[0]) / "artifacts" / "run_info.json", one / "run_info.json")
+        z = dict(np.load(Path(rdir[0]) / "artifacts" / "scores.npz"))
+        for k in ("SSE", "R2"):
+            z[k] = z[k][:, [0]]
+        z["configs"] = z["configs"][[0]]
+        np.savez(one / "scores.npz", **z)
+        r4 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", rdir[0],
+                             "--b", one.parent], capture_output=True, text=True)
+        lab = f"w{int(z['configs'][0][0])} g{z['configs'][0][1]:g}"
+        ok("E10b compare_inputs.py compares only the configurations both runs scored (a "
+           "one-configuration copy of a ridge run: one row, difference 0)",
+           r4.returncode == 0 and r4.stdout.count("+0.0000") >= 2 and f"At {lab}" in r4.stdout,
+           r4.stdout + r4.stderr)
 
     rc, log = run("--width", "100")
     rc2, log2 = run("--dim", "12")

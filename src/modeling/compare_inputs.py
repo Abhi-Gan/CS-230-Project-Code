@@ -8,15 +8,17 @@ switch gate, "adopt only if validation R^2 improves beyond the error bars".
         --b ../../data/runs/<multi-point run>
 
 Both runs must be the same kind (two ridge runs, two Matryoshka runs or two
-full-information runs) on the same split, targets and report weights. For each
-configuration both scored (ridge: every width/gamma; Matryoshka: the ladder widths;
+full-information runs) on the same split, targets and report weights. Only the
+configurations both runs scored are compared, so b can be a quick run of just the one
+that matters (ridge: --widths 3072). For each such configuration (ridge: every width/gamma; Matryoshka: the ladder widths;
 full-info: its one model) it prints the weighted mean pooled R^2 of each and the
 difference b - a with its PAIRED fold-jackknife SE (same folds, so the shared
 fold-to-fold variation cancels).
 
 Gate reading used here (state it with the result; the team may set another): b improves
 "beyond the error bars" if b - a > 2 paired SE at the configuration a run would report
-(ridge: the best configuration of a; Matryoshka: the largest ladder width). This script
+(ridge: a's best configuration among those both scored; Matryoshka: the largest ladder
+width both scored). This script
 reports; it does not switch anything.
 """
 from __future__ import annotations
@@ -56,20 +58,20 @@ def main(argv=None):
             raise CC.CheckError(f"--a is a {ka} run and --b a {kb} run; compare like with like")
         a, b = CC.load(args.a, ka), CC.load(args.b, kb)
         CC.check_same(a, b)
-        if a["labels"] != b["labels"]:
-            raise CC.CheckError(f"the runs scored different configurations ({a['labels']} vs "
-                                f"{b['labels']}); rerun with the same --widths/--gammas or "
-                                "probe widths")
+        common = [c for c in a["labels"] if c in b["labels"]]
+        if not common:
+            raise CC.CheckError(f"the runs share no configuration ({a['labels']} vs "
+                                f"{b['labels']})")
     except CC.CheckError as e:
         sys.exit(f"compare_inputs: {e}")
 
     tr = ~a["eval_only"]
     w = np.where(tr, a["weights"], 0.0)
     labels = a["labels"]
+    keep = [i for i, c in enumerate(labels) if c in common]
     if ka == "matryoshka":
-        keep = [i for i, m in enumerate(a["widths"]) if m & (m - 1) == 0]   # the ladder
-    else:
-        keep = list(range(len(labels)))
+        keep = [i for i in keep if a["widths"][i] & (a["widths"][i] - 1) == 0]  # the ladder
+    bi = {c: j for j, c in enumerate(b["labels"])}
     cache_a = a["info"].get("data", {}).get("cache", "?")
     cache_b = b["info"].get("data", {}).get("cache", "?")
     lines = [f"Input comparison ({ka} runs): b - a, paired jackknife SE over folds",
@@ -78,7 +80,8 @@ def main(argv=None):
              f"  {'configuration':<16}{'a':>8}{'b':>8}{'b - a':>9}{'SE':>8}{'z':>7}"]
     res = {}
     for c in keep:
-        d, se, ra, rb, both = CC.paired((b["sse"][:, c], b["sst"][:, c]),
+        j = bi[labels[c]]
+        d, se, ra, rb, both = CC.paired((b["sse"][:, j], b["sst"][:, j]),
                                         (a["sse"][:, c], a["sst"][:, c]), w)
         res[c] = (d, se, ra, rb, both)
         z = d / se if np.isfinite(se) and se > 0 else float("nan")
