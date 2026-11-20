@@ -81,7 +81,8 @@ def main(argv=None):
     res = {}
     for c in keep:
         j = bi[labels[c]]
-        d, se, ra, rb, both = CC.paired((b["sse"][:, j], b["sst"][:, j]),
+        # paired(x, y) returns x - y and then x's, y's per-target R^2: x = b, y = a
+        d, se, rb, ra, both = CC.paired((b["sse"][:, j], b["sst"][:, j]),
                                         (a["sse"][:, c], a["sst"][:, c]), w)
         res[c] = (d, se, ra, rb, both)
         z = d / se if np.isfinite(se) and se > 0 else float("nan")
