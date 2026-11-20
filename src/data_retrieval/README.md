@@ -125,6 +125,36 @@ Tests: `python test_mind_cache.py` checks both scripts end to end with a small s
 model that has MIND's interface (offline, about a minute; needs `onnx` for the stand-in,
 which isn't in `requirements.txt`, and skips the build tests without it).
 
+## Multi-point MIND cache (C3b, D10)
+
+```bash
+python build_multipoint_cache.py --limit 2000  # quick test; always a dry run
+python build_multipoint_cache.py               # full build: ~250k block groups, ~6 min on CPU
+```
+
+Each tract's input becomes the population-weighted mean of MIND at its block groups'
+2020 centers of population (data inventory A2b), instead of MIND at the one tract point.
+Block groups with no 2020 population are skipped; a tract with none keeps its single
+point. The block-group files are downloaded once per state into `data/raw/ref/`
+(Connecticut remapped to 2022 codes, as for the tract files). The output,
+`processed/mind_embeddings_bg/mind_cache.npz`, is a drop-in cache: same GEOIDs and
+recorded tract points as the single-point cache, so the loader's checks apply and every
+runner takes it with `--cache`. It passes the same `check_mind_cache.py` checks before it
+is kept, and it can never be written into `processed/mind_embeddings/`.
+
+To decide whether to switch (D10's gate), run the ridge baseline on both caches and
+compare them, paired over folds:
+
+```bash
+cd ../modeling
+python run_ridge_baseline.py --split-file ../../data/processed/splits/splits.parquet \
+    --cache ../../data/processed/mind_embeddings_bg/mind_cache.npz
+python compare_inputs.py --a ../../data/runs/<single-point ridge run> --b ../../data/runs/<multi-point ridge run>
+```
+
+Tests: `python test_multipoint_cache.py` (offline; synthetic block groups and a stand-in
+MIND).
+
 ## Held-out PUMAs, buffer, CV folds and fold buffers (C4, D14)
 
 ```bash

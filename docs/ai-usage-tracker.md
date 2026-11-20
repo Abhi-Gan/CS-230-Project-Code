@@ -180,3 +180,14 @@ Claude Code should automatically track AI usage for us to disclose here:
   `run_training.sh`. Tests in `test_mlp.py` (U12-U14, E8-E9b): scoring against a hand
   computation, the model learning a known nonlinear signal, end-to-end runs and the
   check's refusals. Not yet run on the real data.
+- Ran the ceiling check on the real data with Anthony (full-information MLP 0.158, ridge
+  0.168, Matryoshka probe 0.174 R^2) and read the three ridge CV comparisons (random 0.262,
+  split-nobuffer 0.184, split 0.168) to separate overfitting from spatial shift.
+- Multi-point MIND input (D10): wrote `src/data_retrieval/build_multipoint_cache.py`
+  (population-weighted mean of MIND over 2020 block-group centers of population; tracts
+  without one keep their single point; a drop-in cache for `--cache`),
+  `src/modeling/compare_inputs.py` (paired comparison of two runs differing only in their
+  input, for D10's switch gate), data inventory A2b/C3b and README sections. Tests:
+  `test_multipoint_cache.py` (M1-M6, synthetic block groups incl. the Connecticut remap,
+  stand-in MIND) and `test_mlp.py` E10. Not yet run on real data; the block-group file's
+  column names are assumed from the tract file's format.
