@@ -191,3 +191,7 @@ Claude Code should automatically track AI usage for us to disclose here:
   `test_multipoint_cache.py` (M1-M6, synthetic block groups incl. the Connecticut remap,
   stand-in MIND) and `test_mlp.py` E10. Not yet run on real data; the block-group file's
   column names are assumed from the tract file's format.
+- Read the multi-point run's log and outputs from S3 and compared the caches: the
+  multi-point embeddings differ from the single-point ones by about 0.001 SD per tract
+  (nearest tracts differ by about 0.04 SD), and ridge moved from 0.1679 to 0.1680.
+  Found and fixed a column swap in `compare_inputs.py`'s table (test E10c).

@@ -416,6 +416,21 @@ def runner_tests(tmp: Path):
         r4 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", rdir[0],
                              "--b", one.parent], capture_output=True, text=True)
         lab = f"w{int(z['configs'][0][0])} g{z['configs'][0][1]:g}"
+        worse = rp.root / "ridge_worse" / "artifacts"
+        worse.mkdir(parents=True)
+        shutil.copy(Path(rdir[0]) / "artifacts" / "run_info.json", worse / "run_info.json")
+        zw = dict(np.load(Path(rdir[0]) / "artifacts" / "scores.npz"))
+        zw["SSE"] = zw["SSE"] * 1.2                      # b fits worse on every target
+        np.savez(worse / "scores.npz", **zw)
+        r5 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", rdir[0],
+                             "--b", worse.parent], capture_output=True, text=True)
+        row = [ln.split() for ln in r5.stdout.splitlines() if ln.strip().startswith(lab)]
+        good5 = (r5.returncode == 0 and len(row) == 1 and float(row[0][2]) > float(row[0][3])
+                 and float(row[0][4]) < 0 and "b is better on 0 of" in r5.stdout
+                 and "does not pass" in r5.stdout)
+        ok("E10c compare_inputs.py puts each run in its own column: a run with 20% more "
+           "error as b scores lower under b, b - a < 0, better on 0 targets", good5,
+           r5.stdout + r5.stderr)
         ok("E10b compare_inputs.py compares only the configurations both runs scored (a "
            "one-configuration copy of a ridge run: one row, difference 0)",
            r4.returncode == 0 and r4.stdout.count("+0.0000") >= 2 and f"At {lab}" in r4.stdout,
