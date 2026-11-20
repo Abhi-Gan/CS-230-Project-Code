@@ -18,6 +18,7 @@ never be committed.)
 | `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
 | `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
 | `ceiling_check.py` | Is the MLP or MIND what limits R^2? Ridge on MIND vs the full-information MLP (`run_mlp.py --full-info`, D3) vs the Matryoshka probe, with paired jackknife SEs |
+| `compare_inputs.py` | Compares two runs of the same model that differ only in their input cache (e.g. single vs multi-point MIND, D10's switch gate), paired over folds |
 | `compare_runs.py` | Compares a comparison run with the main-design run: paired jackknife over folds, D12's decision rule |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
 | `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py` |

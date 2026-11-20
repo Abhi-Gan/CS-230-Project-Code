@@ -51,6 +51,20 @@ moment work progresses.
   this file; if a modeled tract has zero 2020 population here, use its A5 internal point
   instead. Check each point against its polygon (D10 diagnostic).
 
+### A2b. 2020 Centers of Population by block group
+
+- **Source:** Census Bureau, per-state text files (2020 decennial census),
+  `https://www2.census.gov/geo/docs/reference/cenpop2020/blkgrp/CenPop2020_Mean_BG{ss}.txt`;
+  the same series as A2, one level down (about 3 block groups per tract).
+- **Contents:** population-weighted mean center (latitude, longitude) and 2020
+  population for each block group, with its state, county and tract codes.
+- **Used for:** the multi-point MIND input (C3b, D10's "population-weighted average of
+  MIND" option).
+- **Caveats:** 2020 Connecticut codes (join via A4, as for A2). Block groups with zero
+  2020 population are skipped; a tract with none keeps its single A2 point. Pulled by
+  `build_multipoint_cache.py` into `data/raw/ref/`, only for the states in
+  `tract_points.csv`.
+
 ### A3. 2020 tract-to-PUMA relationship file
 
 - **Source:** Census Bureau (IPUMS redistributes a CSV copy).
@@ -215,6 +229,15 @@ moment work progresses.
 - **Used for:** all models and MIND baselines; the input-width sweep is truncation of
   this cache.
 
+### C3b. Multi-point MIND cache (block groups)
+
+- **Contents:** per tract, the population-weighted mean of the 3072-d MIND embedding at
+  its block groups' centers of population (A2b); same arrays, GEOIDs and recorded tract
+  points as C3, plus `n_points`, in `data/processed/mind_embeddings_bg/`.
+- **Used for:** D10's switch gate: ridge (and the MLP) with `--cache` pointing here,
+  compared with C3 by `src/modeling/compare_inputs.py`. Adopted only if validation R^2
+  improves beyond the error bars.
+
 ### C4. Split files
 
 - **Contents** (`build_splits.py`, `data/processed/splits/splits.parquet`; the locked test
@@ -300,6 +323,7 @@ Usage instructions for each script are in `README.md` in the same folder.
 - **`acs_national.py`:** all 48 states and DC, combined into the national files and
   `national_report.txt`. Resumable; rebuilds only states whose settings changed.
 - **`tract_points.py`:** writes `tract_points.csv` for the MIND cache (C3).
+- **`build_multipoint_cache.py`:** the multi-point MIND cache (A2b -> C3b).
 - **`check_cb_tracts.py`:** checks that the A6 polygons join to C1.
 - **`select_variables.py`:** headline-variable selection (U1).
 - **`tract_geo.py`:** tract lookups: one tract's data and features, the tract
