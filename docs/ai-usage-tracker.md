@@ -98,6 +98,12 @@ Claude Code should automatically track AI usage for us to disclose here:
   against a direct solve, neighbor ranks against brute force, correlations
   against `np.corrcoef`, and a synthetic field with a known correlogram. Not
   yet run on the real data (no local data or AWS access in that session).
+- Milestone writing assistance: drafted a first version of the Approach section
+  from the implemented code in `src/modeling/` and `src/data_retrieval/`
+  (problem notation, CV and pooled R^2 metric, chunked-penalty ridge baseline,
+  proposed MLP loss, remaining work). MLP architecture, training details and
+  the MIND citation were left as TODOs for the team. The draft went to Overleaf
+  for the team to review and rewrite (not committed to this repo).
 
 ## 2026-11-09/10 — Claude (Opus 5.5, claude.ai), Cathy
 
