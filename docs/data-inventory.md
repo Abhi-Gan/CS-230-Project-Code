@@ -235,8 +235,10 @@ moment work progresses.
   its block groups' centers of population (A2b); same arrays, GEOIDs and recorded tract
   points as C3, plus `n_points`, in `data/processed/mind_embeddings_bg/`.
 - **Used for:** D10's switch gate: ridge (and the MLP) with `--cache` pointing here,
-  compared with C3 by `src/modeling/compare_inputs.py`. Adopted only if validation R^2
-  improves beyond the error bars.
+  compared with C3 by `src/modeling/compare_inputs.py`.
+- **Status: not adopted (11/20/2026).** Ridge R^2 0.1680 vs 0.1679 with C3; the
+  embeddings differ from C3's by about 0.001 SD per tract. Models use C3. The cache is
+  on S3 (`processed/mind_embeddings_bg/`) for reference; see D10's result.
 
 ### C4. Split files
 
@@ -252,7 +254,8 @@ moment work progresses.
 
 ## D. Conditional and optional
 
-- **D1. 2020 block populations and block points:** only if the D10 grid check fails.
+- **D1. 2020 block populations and block points:** not needed: the block-group test
+  (A2b, C3b) showed MIND barely varies within a tract (D10's result).
 - **D2. CDC PLACES (CoordBench):** optional downstream test.
 
 Both are detailed in the unassigned-items issues.

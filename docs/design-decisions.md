@@ -28,7 +28,7 @@ made are tracked as GitHub issues (U1-U6).
 | D7 Input regularization | Chunk rescaling by $\gamma^{-j/2}$ + AdamW; $\gamma$ sweep always run |
 | D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$ |
 | D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split |
-| D10 Point per tract | 2020 population-weighted centroid; switch only on evidence |
+| D10 Point per tract | 2020 population-weighted centroid; multi-point tested 11/20, not adopted (+0.0001 R^2) |
 | D11 Staging | Time one run; tune sequentially with all families trained (D17) |
 | D12 Loss weighting | Uniform across targets; main design trains on the pruned targets (comparisons: all 389, reliability-weighted); pruned targets never scored; inverse-variance deferred |
 | D13 Target families | Option B: the ACS Data Profiles; data-driven clustering as a robustness check only |
@@ -227,6 +227,20 @@ made are tracked as GitHub issues (U1-U6).
   adopted, score a tract by population-weighting its per-point predictions.
 - **Note:** Connecticut's 2020-coded Centers of Population are remapped to the ACS's
   2022 codes through the crosswalk (data inventory A4); done in the national build.
+- **Result (11/20/2026): multi-point tested, not adopted; the single point stays.** Each
+  tract's input was replaced by the population-weighted mean of MIND at its 2020
+  block-group centers of population (data inventory A2b, C3b; 237,381 points, median 3
+  per tract; `build_multipoint_cache.py`). Ridge on held-out-PUMA folds with the fold
+  buffer, width 3072, gamma 1: 0.1679 (single point) vs 0.1680 (multi-point), +0.0001
+  paired over folds (3.8 paired SE; better on 135 of 150 targets). This clears "beyond
+  the error bars" read as > 2 paired SE, but the gain is negligible, so the simpler
+  single point is kept. Why: averaging within a tract moves its MIND embedding by about
+  0.001 SD per dimension, while the nearest tracts (median 1.5 km apart) differ by about
+  0.04 SD, so the within-tract spread is far below the grid check's 0.5 threshold. MIND
+  varies on scales coarser than a tract, which also bounds how much tract-level detail
+  any model on MIND can recover. Runs: `20261110-183400-ridge-split-f36763` (single) and
+  `20261120-234322-ridge-split-b6bac8` (multi-point), on S3; compared with
+  `src/modeling/compare_inputs.py`.
 
 ## E. Experiments
 
@@ -252,7 +266,7 @@ made are tracked as GitHub issues (U1-U6).
   configurations on a second rotation.
 
 **Open empirical checks** (settled by measurement, not argument): time per run (D11);
-where census signal saturates (D2); the grid-check result (D10).
+where census signal saturates (D2). (D10's check is settled: see its result.)
 
 ## F. Loss weighting
 

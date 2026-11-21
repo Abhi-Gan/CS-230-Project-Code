@@ -195,3 +195,5 @@ Claude Code should automatically track AI usage for us to disclose here:
   multi-point embeddings differ from the single-point ones by about 0.001 SD per tract
   (nearest tracts differ by about 0.04 SD), and ridge moved from 0.1679 to 0.1680.
   Found and fixed a column swap in `compare_inputs.py`'s table (test E10c).
+- Recorded the team's decision (keep the single point) as D10's result in
+  `docs/design-decisions.md` and the data inventory (A2b/C3b, D1).
