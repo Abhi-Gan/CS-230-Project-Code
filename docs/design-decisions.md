@@ -257,6 +257,10 @@ made are tracked as GitHub issues (U1-U6).
      learning rate at full width and $\gamma = 1$
      (3 values, 15 runs) -> the 11 input configurations (55 runs) -> $\lambda$ for D4
      (~4 values, 20 runs). About 90 runs, ~3 h at an estimated 2 min per run.
+  2b. Architecture (hidden layers) by a capacity sweep with the other settings fixed,
+     selected by the 1-SE rule as in D6: D6's metric with a jackknife SE over folds; among
+     the architectures within 1 SE of the best, the fewest parameters
+     (`src/modeling/capacity_sweep.py`, `run_capacity_sweep.sh`).
   3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
      $m \in \{4, 16, 64, 128\}$.
   4. Seeds (3) only on final models; final runs on all 3 rotations for both D4 variants.

@@ -18,6 +18,7 @@ never be committed.)
 | `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
 | `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
 | `ceiling_check.py` | Is the MLP or MIND what limits R^2? Ridge on MIND vs the full-information MLP (`run_mlp.py --full-info`, D3) vs the Matryoshka probe, with paired jackknife SEs |
+| `capacity_sweep.py` | Selects the MLP architecture from a capacity sweep (`run_capacity_sweep.sh`) by the 1-SE rule, as D6: D6 metric +- jackknife SE per architecture, the fewest parameters within 1 SE of the best, a CSV, report and SVG plot |
 | `compare_inputs.py` | Compares two runs of the same model that differ only in their input cache (e.g. single vs multi-point MIND, D10's switch gate), paired over folds |
 | `compare_runs.py` | Compares a comparison run with the main-design run: paired jackknife over folds, D12's decision rule |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
@@ -258,6 +259,24 @@ network finds little that a linear model on MIND misses, and tuning it won't rai
 much; if the Matryoshka probe is well below the full-information MLP, that gap is what
 MLP work can win back. The hyperparameter flags (`--hidden`, `--lr`, `--dropout`, ...)
 apply to `--full-info` too; give both MLP runs the same ones.
+
+**Choosing the architecture (capacity sweep).** `run_capacity_sweep.sh` trains the
+Matryoshka MLP once per hidden-layer configuration (8 of them, 1 to 4 layers, about 2M to
+12M parameters) on the PUMA-grouped CV folds with fold buffers, everything else fixed,
+then runs `capacity_sweep.py` on those runs. On EC2:
+
+    cd src/modeling && tmux new -s capacity
+    ./run_capacity_sweep.sh ; sudo shutdown -h now
+
+`capacity_sweep.py` scores each architecture by D6's metric (recomputed from `scores.npz`
+and checked against the run's own) with a jackknife SE over folds, and selects by the
+1-SE rule, fixed in advance: among the architectures within 1 SE of the best (the best's
+SE), the one with the fewest parameters. It refuses runs that differ in anything but
+`--hidden`. The plot (`capacity_sweep.svg`) shows the metric +- SE against parameters
+with the 1-SE band; the justification in the write-up is the rule, consistent with D6's
+input-width selection, not the curve's shape. To rerun the selection on existing runs:
+
+    python capacity_sweep.py ../../data/runs/<run> ../../data/runs/<run> ...
 
 **Comparing variants** (the decision rule is fixed in D12):
 
