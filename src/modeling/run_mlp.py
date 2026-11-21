@@ -234,6 +234,7 @@ def main():
         print(f"\nFold {f}: fitting on {len(fit):,} tracts, early stopping on {len(stop):,} "
               f"({int(fs['gap'][f].sum()):,} in the fold buffer, never used)", flush=True)
         model, tf_, hist = M.train_fold(ds.X, ds.Y, u, fit, stop, **settings)
+        n_params = int(sum(np.prod(v.shape) for v in model.trainable_variables))
         model.save_weights(str(ckpt / f"fold{f}.weights.h5"))
         np.savez(ckpt / f"fold{f}_transforms.npz",
                  **{k: v for k, v in tf_.items() if isinstance(v, np.ndarray)})
@@ -293,7 +294,7 @@ def main():
             "report_weights": args.weights, "n_targets_in_loss": n_loss,
             "n_targets_scored": int(len(cols)), "targets": tset["label"],
             "target_analysis": tset["provenance"], "fold_buffer": True,
-            "d6_auc": auc, "folds": fold_info, "git_commit": git_commit(),
+            "d6_auc": auc, "n_params": n_params, "folds": fold_info, "git_commit": git_commit(),
             "versions": {"tensorflow": tf.__version__, "keras": keras.__version__,
                          "numpy": np.__version__, "pandas": pd.__version__,
                          "scipy": scipy.__version__, "python": sys.version.split()[0]},
@@ -369,6 +370,7 @@ def run_full_info(args, ds, rows, folds, fs, run_folds, tset, settings, puma, hi
               f"scoring {len(val):,} ({int(fs['gap'][f].sum()):,} in the fold buffer, never "
               "used)", flush=True)
         model, tf_, hist = M.train_fold(ds.X, ds.Y, u, fit, stop, **settings)
+        n_params = int(sum(np.prod(v.shape) for v in model.trainable_variables))
         model.save_weights(str(ckpt / f"fold{f}.weights.h5"))
         np.savez(ckpt / f"fold{f}_transforms.npz",
                  **{k: v for k, v in tf_.items() if isinstance(v, np.ndarray)})
@@ -417,6 +419,7 @@ def run_full_info(args, ds, rows, folds, fs, run_folds, tset, settings, puma, hi
             "report_weights": args.weights, "n_targets_in_loss": int((u > 0).sum()),
             "n_targets_scored": int(len(cols)), "targets": tset["label"],
             "target_analysis": tset["provenance"], "fold_buffer": True, "folds": fold_info,
+            "n_params": n_params,
             "git_commit": git_commit(),
             "versions": {"tensorflow": tf.__version__, "keras": keras.__version__,
                          "numpy": np.__version__, "pandas": pd.__version__,
