@@ -202,4 +202,6 @@ Claude Code should automatically track AI usage for us to disclose here:
   `run_capacity_sweep.sh` (8 architectures on EC2, then the selection), following the
   team's plan to select by the rule rather than by eye; `run_mlp.py` now records n_params.
   Tests U15, E11, E11b in `test_mlp.py`. Documented in the modeling README and D11.
-  Not yet run on real data.
+- (11/23) Anthony ran the sweep on EC2; Claude downloaded it, recomputed the selection
+  locally (same result), moved an overlapping plot label, and recorded the result in D11
+  (512,512 selected; the curve is flat within about 2 SE).

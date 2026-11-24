@@ -121,8 +121,9 @@ def svg_plot(rows, chosen, best, path: Path):
            f'height="{py(thr) - py(y[best]):.1f}" fill="#4c78a8" fill-opacity="0.12"/>',
            f'<line x1="{L}" x2="{W - Rm}" y1="{py(thr):.1f}" y2="{py(thr):.1f}" '
            'stroke="#4c78a8" stroke-dasharray="5 4"/>',
-           f'<text x="{W - Rm - 4}" y="{py(thr) + 14:.1f}" text-anchor="end" fill="#4c78a8">'
-           'best - 1 SE</text>',
+           # left end, just inside the band: point labels sit to the right of their points
+           f'<text x="{L + 6}" y="{py(thr) - 6:.1f}" text-anchor="start" fill="#4c78a8" '
+           'font-size="11">best - 1 SE</text>',
            f'<line x1="{L}" x2="{L}" y1="{T}" y2="{H - Bm}" stroke="#333"/>',
            f'<line x1="{L}" x2="{W - Rm}" y1="{H - Bm}" y2="{H - Bm}" stroke="#333"/>']
     for t in np.linspace(ylo, yhi, 5):
