@@ -261,6 +261,17 @@ made are tracked as GitHub issues (U1-U6).
      selected by the 1-SE rule as in D6: D6's metric with a jackknife SE over folds; among
      the architectures within 1 SE of the best, the fewest parameters
      (`src/modeling/capacity_sweep.py`, `run_capacity_sweep.sh`).
+     **Result (11/23/2026):** 8 architectures, 1.7M-10.9M parameters, MIND width 3072,
+     $\gamma = 1$, everything else fixed. Metric ± SE: 512 0.1298 ± 0.0033;
+     **512,512 0.1353 ± 0.0025 (best, selected, 2.0M parameters)**; 1024 0.1309 ± 0.0033;
+     1024,1024 0.1347 ± 0.0030; 1024×3 0.1331 ± 0.0023; 1024×4 0.1308 ± 0.0018;
+     2048,1024,512 0.1339 ± 0.0026; 2048,2048 0.1330 ± 0.0027. The 1-SE threshold is
+     0.1328, and five architectures clear it. Two hidden layers beat one at both widths,
+     and depth or width beyond that doesn't help, so the curve is flat. The previous
+     default (1024,1024) is within 1 SE, and its 11/10 run gave 0.1355 against 0.1347
+     here, which is seed noise well under the SE. Selected by the 1-SE rule, consistent
+     with D6's input-width selection. Runs `20261123-212115` … `20261123-215544` and
+     `20261123-220101-capacity-sweep` (table, report, plot) on S3 under `runs/`.
   3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
      $m \in \{4, 16, 64, 128\}$.
   4. Seeds (3) only on final models; final runs on all 3 rotations for both D4 variants.

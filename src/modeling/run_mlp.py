@@ -117,7 +117,8 @@ def main():
                                    "can't do held-out-fold alpha selection and says so)")
     p.add_argument("--width", type=int, default=3072, help="MIND input width (a nested width)")
     p.add_argument("--gamma", type=float, default=1.0, help="chunk penalty ratio (D7)")
-    p.add_argument("--hidden", default="1024,1024", help="hidden layer widths")
+    p.add_argument("--hidden", default="512,512",
+                   help="hidden layer widths (512,512: chosen by the 1-SE capacity sweep, D11)")
     p.add_argument("--dim", type=int, default=128, help="embedding width D (D2)")
     p.add_argument("--dropout", type=float, default=0.1)
     p.add_argument("--lr", type=float, default=1e-3)
