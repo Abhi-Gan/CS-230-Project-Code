@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-capacity_sweep.py -- selects the MLP architecture from a capacity sweep by the 1-SE rule,
-the same rule D6 uses for the input configuration.
+capacity_sweep.py -- selects one MLP setting from a sweep of run_mlp.py runs by a rule
+fixed in advance: the 1-SE rule D6 uses for the input configuration, or (learning rate)
+the best. The capacity sweep (hidden layers) was its first use; --vary picks the setting.
 
     python capacity_sweep.py ../../data/runs/<run 1> ../../data/runs/<run 2> ...
+    python capacity_sweep.py --vary lr <runs ...>
     python capacity_sweep.py --glob '../../data/runs/*-mlp-split-*'   # every matching run
 
 Each run is a run_mlp.py run (Matryoshka, all folds) that differs from the others only in
-its hidden layers (--hidden); everything else (split and folds, targets, report weights,
-input width and gamma, embedding width, ladder, learning rate, weight decay, dropout,
-batch, epochs, patience, seed) must match, or the runs are refused.
+the setting being swept; everything else (split and folds, targets, report weights, the
+other hyperparameters, seed) must match, or the runs are refused.
 
-For each architecture:
+For each run:
     metric   D6's: the area under the weighted-mean R^2 vs log2(m) curve over the ladder,
              divided by its length (run_mlp.py's "D6 metric"), with per-target alpha
              chosen on the other folds, on the PUMA-grouped validation folds with fold
@@ -20,17 +21,25 @@ For each architecture:
              other folds' pooled R^2, SE = sqrt((K-1)/K * sum (theta_g - mean)^2).
     size     trainable parameters (run_info.json's n_params, recorded by run_mlp.py).
 
-Selection (fixed in advance): among the architectures whose metric is within 1 SE of
-the best (metric >= best - SE of the best, as in D6), take the one with the fewest
-parameters; ties go to the higher metric. The report states the rule in words for the
-write-up: "selected by the 1-SE rule, consistent with D6's input-width selection".
+Selection (fixed in advance; "within 1 SE" = metric >= best - SE of the best, as in D6):
+    hidden        the fewest parameters within 1 SE (ties: higher metric)
+    dropout       the most dropout within 1 SE (the 1-SE rule's most regularized model)
+    weight_decay  the most weight decay within 1 SE
+    lr            the best: a learning rate has no simpler direction to prefer
+    input         D6's rule over (width, gamma): the truncation family (gamma 1) -> the
+                  smallest width within 1 SE of the family's best; the penalty family
+                  (full width, gamma > 1) -> the largest gamma within 1 SE of the family's
+                  best; between the two winners, the higher metric
 
-Output (--out-dir; default data/runs/<UTC time>-capacity-sweep/):
-    capacity_sweep.csv   one row per architecture: hidden, n_params, metric, SE,
-                         within_1se, selected, run
-    capacity_sweep.svg   metric +- SE against parameters (log scale), the 1-SE band,
-                         best and selected marked (plain SVG; no plotting library)
-    report.txt           the table, the rule and the selection
+Output (--out-dir; default data/runs/<UTC time>-<name>/, name capacity-sweep for hidden,
+else <setting>-sweep):
+    <name>.csv     one row per run: the setting, n_params, metric, SE, within_1se,
+                   selected, run (and family, for input)
+    <name>.svg     metric +- SE against the setting (parameters on a log scale for hidden),
+                   the 1-SE band(s), best and selected marked (plain SVG)
+    report.txt     the table, the rule and the selection
+    selected.json  the selection as settings and as run_mlp.py arguments (for chaining
+                   stages; run_tuning_sweep.py reads it)
 Reads only the runs' artifacts.
 """
 from __future__ import annotations
@@ -51,8 +60,25 @@ import ceiling_check as CC  # noqa: E402
 import ridge_cp as R  # noqa: E402
 
 REPO_ROOT = HERE.parents[1]
-# settings that may differ between the runs of a capacity sweep; everything else must match
-VARIES = {"hidden"}
+
+# what each sweep varies (run_info settings keys), the run_mlp.py flags, and the rule
+SWEEPS = {
+    "hidden": dict(keys=("hidden",), flags=("--hidden",), what="the architecture",
+                   rule="the fewest parameters within 1 SE of the best"),
+    "lr": dict(keys=("lr",), flags=("--lr",), what="the learning rate",
+               rule="the best (a learning rate has no simpler direction to prefer)"),
+    "dropout": dict(keys=("dropout",), flags=("--dropout",), what="the dropout rate",
+                    rule="the most dropout within 1 SE of the best"),
+    "weight_decay": dict(keys=("weight_decay",), flags=("--weight-decay",),
+                         what="the weight decay",
+                         rule="the most weight decay within 1 SE of the best"),
+    "input": dict(keys=("width", "gamma"), flags=("--width", "--gamma"),
+                  what="the input configuration",
+                  rule="D6's: the smallest width within 1 SE of the truncation family's best, "
+                       "the largest gamma within 1 SE of the penalty family's best, then the "
+                       "higher of the two"),
+}
+VARIES = set(SWEEPS["hidden"]["keys"])   # kept for callers of the capacity sweep
 
 
 class SweepError(RuntimeError):
@@ -89,56 +115,116 @@ def score_run(run: dict):
     return full, se
 
 
-def select_1se(metric, se, n_params):
-    """Index chosen by the 1-SE rule: fewest parameters among those within 1 SE of the
-    best (SE of the best); ties go to the higher metric. Returns (chosen, best, eligible)."""
-    metric, se, n_params = map(np.asarray, (metric, se, n_params))
+def select_1se(metric, se, cost):
+    """Index chosen by the 1-SE rule: the lowest cost (fewest parameters, or minus the
+    amount of regularization) among those within 1 SE of the best (SE of the best); ties
+    go to the higher metric. Returns (chosen, best, eligible)."""
+    metric, se, cost = map(np.asarray, (metric, se, cost))
     best = int(np.nanargmax(metric))
     eligible = metric >= metric[best] - se[best]
     cand = np.flatnonzero(eligible)
-    chosen = int(min(cand, key=lambda i: (n_params[i], -metric[i])))
+    chosen = int(min(cand, key=lambda i: (cost[i], -metric[i])))
     return chosen, best, eligible
 
 
-def svg_plot(rows, chosen, best, path: Path):
-    """metric +- SE against parameters (log scale), with the 1-SE band."""
+def select(rows, vary):
+    """Apply `vary`'s rule to rows (dicts with metric, se, n_params and the settings).
+    Returns (chosen, best, groups); each group is a dict(idx, best, thr, winner) over row
+    indices, one per family (input) or one in all."""
+    metric = np.array([r["metric"] for r in rows]); se = np.array([r["se"] for r in rows])
+
+    def group(idx, cost):
+        idx = list(idx)
+        c, b, _ = select_1se(metric[idx], se[idx], cost)
+        return dict(idx=idx, best=idx[b], winner=idx[c], thr=metric[idx[b]] - se[idx[b]])
+
+    if vary == "input":
+        wmax = max(r["width"] for r in rows)
+        trunc = [i for i, r in enumerate(rows) if r["gamma"] == 1]
+        pen = [i for i, r in enumerate(rows) if r["width"] == wmax and r["gamma"] != 1]
+        groups = [g for g in (group(trunc, [rows[i]["width"] for i in trunc]) if trunc else None,
+                              group(pen, [-rows[i]["gamma"] for i in pen]) if pen else None) if g]
+        if len(trunc) + len(pen) != len(rows):
+            raise SweepError("an input sweep's runs are either gamma 1 (truncation) or full "
+                             "width with gamma > 1 (penalty), as in D6")
+        chosen = max((g["winner"] for g in groups), key=lambda i: metric[i])
+    else:
+        # lower cost is simpler: fewer parameters, or more regularization
+        cost = [r["n_params"] if vary == "hidden" else 0 if vary == "lr" else -r[vary]
+                for r in rows]
+        g = group(range(len(rows)), cost)
+        if vary == "lr":
+            g["winner"] = g["best"]
+        groups, chosen = [g], g["winner"]
+    return chosen, int(np.nanargmax(metric)), groups
+
+
+def label(r, vary):
+    if vary == "hidden":
+        return ",".join(map(str, r["hidden"]))
+    if vary == "input":
+        return f"w{r['width']}" + (f" g{r['gamma']:g}" if r["gamma"] != 1 else "")
+    return f"{r[vary]:g}"
+
+
+def svg_plot(rows, chosen, best, groups, vary, path: Path):
+    """metric +- SE against the setting, with each group's 1-SE band."""
     W, H, L, Rm, T, Bm = 720, 440, 80, 30, 50, 70
-    x = np.log10([r["n_params"] for r in rows])
     y = np.array([r["metric"] for r in rows]); e = np.array([r["se"] for r in rows])
-    thr = y[best] - e[best]
-    xlo, xhi = x.min() - 0.15, x.max() + 0.15
-    ylo, yhi = min((y - e).min(), thr), max((y + e).max(), y[best])
+    cat = vary != "hidden"                       # categorical x: evenly spaced, labeled below
+    x = np.arange(len(rows), dtype=float) if cat else np.log10([r["n_params"] for r in rows])
+    pad_x = 0.5 if cat else 0.15
+    xlo, xhi = x.min() - pad_x, x.max() + pad_x
+    thrs = [g["thr"] for g in groups]
+    ylo, yhi = min((y - e).min(), min(thrs)), max((y + e).max(), y.max())
     pad = (yhi - ylo) * 0.15 or 0.01
     ylo, yhi = ylo - pad, yhi + pad
     px = lambda v: L + (v - xlo) / (xhi - xlo) * (W - L - Rm)  # noqa: E731
     py = lambda v: T + (yhi - v) / (yhi - ylo) * (H - T - Bm)  # noqa: E731
+    title = ("Capacity sweep: D6 metric vs model size" if vary == "hidden"
+             else f"Tuning sweep ({vary}): D6 metric")
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
            f'viewBox="0 0 {W} {H}" font-family="Helvetica, Arial, sans-serif" font-size="12">',
            f'<rect width="{W}" height="{H}" fill="white"/>',
-           f'<text x="{W / 2}" y="24" text-anchor="middle" font-size="15">Capacity sweep: '
-           'D6 metric vs model size (jackknife SE over folds)</text>',
-           f'<rect x="{L}" y="{py(y[best]):.1f}" width="{W - L - Rm}" '
-           f'height="{py(thr) - py(y[best]):.1f}" fill="#4c78a8" fill-opacity="0.12"/>',
-           f'<line x1="{L}" x2="{W - Rm}" y1="{py(thr):.1f}" y2="{py(thr):.1f}" '
-           'stroke="#4c78a8" stroke-dasharray="5 4"/>',
-           # left end, just inside the band: point labels sit to the right of their points
-           f'<text x="{L + 6}" y="{py(thr) - 6:.1f}" text-anchor="start" fill="#4c78a8" '
-           'font-size="11">best - 1 SE</text>',
-           f'<line x1="{L}" x2="{L}" y1="{T}" y2="{H - Bm}" stroke="#333"/>',
-           f'<line x1="{L}" x2="{W - Rm}" y1="{H - Bm}" y2="{H - Bm}" stroke="#333"/>']
+           f'<text x="{W / 2}" y="24" text-anchor="middle" font-size="15">{title} '
+           '(jackknife SE over folds)</text>']
+    for g in groups:
+        if cat:
+            x0, x1 = px(x[min(g["idx"])] - 0.45), px(x[max(g["idx"])] + 0.45)
+        else:
+            x0, x1 = float(L), float(W - Rm)
+        top = py(y[g["best"]])
+        out += [f'<rect x="{x0:.1f}" y="{top:.1f}" width="{x1 - x0:.1f}" '
+                f'height="{py(g["thr"]) - top:.1f}" fill="#4c78a8" fill-opacity="0.12"/>',
+                f'<line x1="{x0:.1f}" x2="{x1:.1f}" y1="{py(g["thr"]):.1f}" y2="{py(g["thr"]):.1f}" '
+                'stroke="#4c78a8" stroke-dasharray="5 4"/>',
+                # left end, just inside the band: point labels sit to the right of their points
+                f'<text x="{x0 + 6:.1f}" y="{py(g["thr"]) - 6:.1f}" text-anchor="start" '
+                'fill="#4c78a8" font-size="11">best - 1 SE</text>']
+    out += [f'<line x1="{L}" x2="{L}" y1="{T}" y2="{H - Bm}" stroke="#333"/>',
+            f'<line x1="{L}" x2="{W - Rm}" y1="{H - Bm}" y2="{H - Bm}" stroke="#333"/>']
     for t in np.linspace(ylo, yhi, 5):
         out.append(f'<text x="{L - 8}" y="{py(t) + 4:.1f}" text-anchor="end">{t:.3f}</text>')
         out.append(f'<line x1="{L - 4}" x2="{L}" y1="{py(t):.1f}" y2="{py(t):.1f}" stroke="#333"/>')
-    for k in range(int(np.floor(xlo)), int(np.ceil(xhi)) + 1):
-        for mult in (1, 2, 5):
-            v = k + np.log10(mult)
-            if xlo <= v <= xhi:
-                lab = f"{mult * 10 ** k / 1e6:g}M" if 10 ** k >= 1e6 else f"{mult * 10 ** k / 1e3:g}k"
-                out.append(f'<line x1="{px(v):.1f}" x2="{px(v):.1f}" y1="{H - Bm}" '
-                           f'y2="{H - Bm + 4}" stroke="#333"/>')
-                out.append(f'<text x="{px(v):.1f}" y="{H - Bm + 18}" text-anchor="middle">{lab}</text>')
-    out.append(f'<text x="{(L + W - Rm) / 2}" y="{H - 22}" text-anchor="middle">trainable '
-               'parameters (log scale)</text>')
+    if cat:
+        for i, r in enumerate(rows):
+            out.append(f'<text x="{px(x[i]):.1f}" y="{H - Bm + 18}" text-anchor="middle">'
+                       f'{r["label"]}</text>')
+        xlab = {"input": "input configuration (width, gamma)", "lr": "learning rate",
+                "weight_decay": "weight decay"}.get(vary, vary)
+    else:
+        for k in range(int(np.floor(xlo)), int(np.ceil(xhi)) + 1):
+            for mult in (1, 2, 5):
+                v = k + np.log10(mult)
+                if xlo <= v <= xhi:
+                    lab = (f"{mult * 10 ** k / 1e6:g}M" if 10 ** k >= 1e6
+                           else f"{mult * 10 ** k / 1e3:g}k")
+                    out.append(f'<line x1="{px(v):.1f}" x2="{px(v):.1f}" y1="{H - Bm}" '
+                               f'y2="{H - Bm + 4}" stroke="#333"/>')
+                    out.append(f'<text x="{px(v):.1f}" y="{H - Bm + 18}" '
+                               f'text-anchor="middle">{lab}</text>')
+        xlab = "trainable parameters (log scale)"
+    out.append(f'<text x="{(L + W - Rm) / 2}" y="{H - 22}" text-anchor="middle">{xlab}</text>')
     out.append(f'<text x="18" y="{(T + H - Bm) / 2}" text-anchor="middle" '
                f'transform="rotate(-90 18 {(T + H - Bm) / 2})">D6 metric (mean R^2 over log2 m)</text>')
     for i, r in enumerate(rows):
@@ -148,15 +234,18 @@ def svg_plot(rows, chosen, best, path: Path):
                    f'y2="{py(y[i] + e[i]):.1f}" stroke="{col}" stroke-width="1.5"/>')
         out.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{6 if i in (chosen, best) else 4}" '
                    f'fill="{col}"/>')
-        tag = {(True, True): " (best, selected)", (True, False): " (selected)",
-               (False, True): " (best)"}.get((i == chosen, i == best), "")
+        tag = {(True, True): "best, selected", (True, False): "selected",
+               (False, True): "best"}.get((i == chosen, i == best), "")
         dy = -8 if i % 2 == 0 else 16          # alternate above / below so labels don't collide
-        out.append(f'<text x="{cx + 8:.1f}" y="{cy + dy:.1f}" fill="{col}">{r["hidden"]}{tag}</text>')
+        text = (r["label"] + (f" ({tag})" if tag else "")) if not cat else tag
+        if text:
+            out.append(f'<text x="{cx + 8:.1f}" y="{cy + dy:.1f}" fill="{col}">{text}</text>')
     out.append("</svg>")
     path.write_text("\n".join(out) + "\n")
 
 
-def load_runs(paths):
+def load_runs(paths, vary="hidden"):
+    keys = set(SWEEPS[vary]["keys"])
     runs = []
     for p in paths:
         try:
@@ -177,17 +266,17 @@ def load_runs(paths):
         except CC.CheckError as e:
             raise SweepError(str(e))
         diff = {k for k in set(ref["info"]["settings"]) | set(r["info"]["settings"])
-                if ref["info"]["settings"].get(k) != r["info"]["settings"].get(k)} - VARIES
+                if ref["info"]["settings"].get(k) != r["info"]["settings"].get(k)} - keys
         for k in ("train_targets", "report_weights"):
             if ref["info"].get(k) != r["info"].get(k):
                 diff.add(k)
         if diff:
             raise SweepError(f"{r['path']} differs from {ref['path']} in {sorted(diff)}, not "
-                             f"only in {sorted(VARIES)}; a capacity sweep varies the "
-                             "architecture alone")
-    hid = [tuple(r["info"]["settings"]["hidden"]) for r in runs]
-    if len(set(hid)) < len(hid):
-        raise SweepError("two runs have the same hidden layers; pass each architecture once")
+                             f"only in {sorted(keys)}; a {vary} sweep varies that alone")
+    val = [tuple(json.dumps(r["info"]["settings"][k]) for k in sorted(keys)) for r in runs]
+    if len(set(val)) < len(val):
+        what = "hidden layers" if vary == "hidden" else f"{'/'.join(sorted(keys))} value"
+        raise SweepError(f"two runs have the same {what}; pass each once")
     return runs
 
 
@@ -195,12 +284,15 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("runs", nargs="*", type=Path, help="run_mlp.py run folders")
+    p.add_argument("--vary", choices=sorted(SWEEPS), default="hidden",
+                   help="the setting the runs differ in (default hidden: the capacity sweep)")
     p.add_argument("--glob", help="a glob of run folders, instead of listing them")
     p.add_argument("--out-dir", type=Path)
     args = p.parse_args(argv)
+    vary, spec = args.vary, SWEEPS[args.vary]
     paths = list(args.runs) + (sorted(Path(g) for g in glob.glob(args.glob)) if args.glob else [])
     try:
-        runs = load_runs(paths)
+        runs = load_runs(paths, vary)
     except SweepError as e:
         sys.exit(f"capacity_sweep: {e}")
 
@@ -211,47 +303,95 @@ def main(argv=None):
         if logged is not None and np.isfinite(logged) and not np.isclose(metric, logged, atol=1e-6):
             sys.exit(f"capacity_sweep: {r['path']}: recomputed D6 metric {metric:.6f} differs "
                      f"from run_info.json's {logged:.6f}")
-        rows.append({"hidden": ",".join(map(str, r["info"]["settings"]["hidden"])),
-                     "n_params": int(r["info"]["n_params"]), "metric": metric, "se": se,
-                     "run": r["path"]})
-    order = np.argsort([r["n_params"] for r in rows], kind="stable")
-    rows = [rows[i] for i in order]
-    chosen, best, eligible = select_1se([r["metric"] for r in rows], [r["se"] for r in rows],
-                                        [r["n_params"] for r in rows])
+        s = r["info"]["settings"]
+        row = {"n_params": int(r["info"]["n_params"]), "metric": metric, "se": se,
+               "run": r["path"], **{k: s[k] for k in spec["keys"]}}
+        row["label"] = label(row, vary)
+        rows.append(row)
+    if vary == "hidden":
+        key = lambda r: r["n_params"]  # noqa: E731
+    elif vary == "input":
+        key = lambda r: (r["gamma"] != 1, r["width"], r["gamma"])  # noqa: E731
+    else:
+        key = lambda r: r[vary]  # noqa: E731
+    rows.sort(key=key)
+    try:
+        chosen, best, groups = select(rows, vary)
+    except SweepError as e:
+        sys.exit(f"capacity_sweep: {e}")
     for i, r in enumerate(rows):
-        r["within_1se"] = bool(eligible[i]); r["selected"] = i == chosen
+        g = next(g for g in groups if i in g["idx"])
+        r["within_1se"] = bool(r["metric"] >= g["thr"]); r["selected"] = i == chosen
+        if vary == "input":
+            r["family"] = "truncation" if r["gamma"] == 1 else "penalty"
 
+    name = "capacity_sweep" if vary == "hidden" else f"{vary}_sweep"
     out = args.out_dir or (REPO_ROOT / "data" / "runs" / (
-        datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-capacity-sweep"))
+        datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + name.replace("_", "-")))
     out.mkdir(parents=True, exist_ok=True)
-    with open(out / "capacity_sweep.csv", "w", newline="") as fh:
-        wr = csv.DictWriter(fh, fieldnames=["hidden", "n_params", "metric", "se", "within_1se",
-                                            "selected", "run"])
-        wr.writeheader(); wr.writerows(rows)
-    svg_plot(rows, chosen, best, out / "capacity_sweep.svg")
+    fields = ([vary] + (["family"] if vary == "input" else [])
+              + ["n_params", "metric", "se", "within_1se", "selected", "run"])
+    with open(out / f"{name}.csv", "w", newline="") as fh:
+        wr = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+        wr.writeheader()
+        wr.writerows([{**r, vary: r["label"]} for r in rows])
+    svg_plot(rows, chosen, best, groups, vary, out / f"{name}.svg")
 
-    b, c = rows[best], rows[chosen]
+    c, b = rows[chosen], rows[best]
+    sel_settings = {k: c[k] for k in spec["keys"]}
+    cli = []
+    for k, f in zip(spec["keys"], spec["flags"]):
+        v = c[k]
+        cli += [f, ",".join(map(str, v)) if k == "hidden" else repr(v)]
+    (out / "selected.json").write_text(json.dumps(
+        {"vary": vary, "rule": spec["rule"], "label": c["label"], "run": c["run"],
+         "metric": c["metric"], "se": c["se"], "settings": sel_settings, "args": cli},
+        indent=2) + "\n")
+
     s0 = runs[0]["info"]["settings"]
-    lines = ["Capacity sweep: Matryoshka MLP architectures, selected by the 1-SE rule (D6's rule)",
-             f"Fixed: MIND width {s0['width']}, gamma {s0['gamma']:g}, embedding {s0['dim']}, "
-             f"lr {s0['lr']:g}, weight decay {s0['weight_decay']:g}, dropout {s0['dropout']:g}, "
-             f"batch {s0['batch_size']}, seed {s0['seed']}; {runs[0]['sse'].shape[0]} "
-             "PUMA-grouped folds with fold buffers",
+    fixed = {"width": f"MIND width {s0['width']}", "gamma": f"gamma {s0['gamma']:g}",
+             "hidden": f"hidden {','.join(map(str, s0['hidden']))}",
+             "dim": f"embedding {s0['dim']}", "lr": f"lr {s0['lr']:g}",
+             "weight_decay": f"weight decay {s0['weight_decay']:g}",
+             "dropout": f"dropout {s0['dropout']:g}", "batch_size": f"batch {s0['batch_size']}",
+             "seed": f"seed {s0['seed']}"}
+    head = ("Capacity sweep: Matryoshka MLP architectures, selected by the 1-SE rule (D6's rule)"
+            if vary == "hidden" else f"Tuning sweep: {spec['what']} of the Matryoshka MLP")
+    lines = [head,
+             "Fixed: " + ", ".join(v for k, v in fixed.items() if k not in spec["keys"])
+             + f"; {runs[0]['sse'].shape[0]} PUMA-grouped folds with fold buffers",
              "Metric: D6's (mean R^2 over log2 m on the ladder; alpha per target chosen on the "
-             "other folds); SE: jackknife over folds", "",
-             f"  {'hidden':<22}{'params':>12}{'metric':>9}{'SE':>8}  within 1 SE"]
+             "other folds); SE: jackknife over folds",
+             f"Rule (fixed in advance): {spec['rule']}", "",
+             f"  {vary:<22}" + (f"{'family':<12}" if vary == "input" else "")
+             + f"{'params':>12}{'metric':>9}{'SE':>8}  within 1 SE"]
     for i, r in enumerate(rows):
-        lines.append(f"  {r['hidden']:<22}{r['n_params']:>12,}{r['metric']:>9.4f}{r['se']:>8.4f}  "
+        lines.append(f"  {r['label']:<22}" + (f"{r['family']:<12}" if vary == "input" else "")
+                     + f"{r['n_params']:>12,}{r['metric']:>9.4f}{r['se']:>8.4f}  "
                      f"{'yes' if r['within_1se'] else 'no '}"
                      + ("  <- best" if i == best else "") + ("  <- SELECTED" if i == chosen else ""))
-    lines += ["",
-              f"Best: {b['hidden']} at {b['metric']:.4f} +- {b['se']:.4f}; 1-SE threshold "
-              f"{b['metric'] - b['se']:.4f}.",
-              f"Selected: {c['hidden']} ({c['n_params']:,} parameters, {c['metric']:.4f}), the "
-              "fewest parameters within 1 SE of the best.",
-              "For the write-up: the architecture was selected by the 1-SE rule on the "
-              "validation folds, consistent with D6's input-width selection.",
-              "", f"Artifacts: {out}"]
+    lines.append("")
+    for g in groups:
+        gb = rows[g["best"]]
+        fam = f" ({rows[g['idx'][0]].get('family')} family)" if vary == "input" else ""
+        lines.append(f"Best{fam}: {gb['label']} at {gb['metric']:.4f} +- {gb['se']:.4f}; "
+                     f"1-SE threshold {g['thr']:.4f}" + (f"; winner {rows[g['winner']]['label']}"
+                                                         if vary == "input" else "."))
+    if vary == "hidden":
+        lines += [f"Selected: {c['label']} ({c['n_params']:,} parameters, {c['metric']:.4f}), "
+                  "the fewest parameters within 1 SE of the best.",
+                  "For the write-up: the architecture was selected by the 1-SE rule on the "
+                  "validation folds, consistent with D6's input-width selection."]
+    else:
+        lines += [f"Selected: {c['label']} ({c['metric']:.4f} +- {c['se']:.4f}), "
+                  f"{spec['rule']}.",
+                  f"For the write-up: {spec['what']} was selected on the validation folds by "
+                  + ("the best D6 metric." if vary == "lr" else
+                     "D6's rule (the 1-SE rule within each family)." if vary == "input" else
+                     "the 1-SE rule toward more regularization, consistent with D6.")]
+    if b is not c:
+        lines.append(f"(The single best was {b['label']} at {b['metric']:.4f}.)")
+    lines += ["", f"Artifacts: {out}"]
     text = "\n".join(lines)
     (out / "report.txt").write_text(text + "\n")
     print(text)

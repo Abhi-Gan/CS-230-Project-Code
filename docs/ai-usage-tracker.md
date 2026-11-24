@@ -205,3 +205,9 @@ Claude Code should automatically track AI usage for us to disclose here:
 - (11/23) Anthony ran the sweep on EC2; Claude downloaded it, recomputed the selection
   locally (same result), moved an overlapping plot label, and recorded the result in D11
   (512,512 selected; the curve is flat within about 2 SE).
+- (11/23) Made 512,512 the default. Generalized `capacity_sweep.py` to other settings
+  (`--vary`: the most dropout/weight decay within 1 SE, the best learning rate, D6's
+  input rule) and wrote `run_tuning_sweep.py` (D11's sequential stages, reusing runs with
+  matching settings via the new `run_mlp.py --print-settings`). Tests U16 and E12. The
+  team chose to run D11's tuning next; the stage values and rules were proposed by Claude
+  and are recorded in D11 (step 2c). Not yet run on real data.
