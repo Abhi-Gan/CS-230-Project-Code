@@ -272,6 +272,14 @@ made are tracked as GitHub issues (U1-U6).
      here, which is seed noise well under the SE. Selected by the 1-SE rule, consistent
      with D6's input-width selection. Runs `20261123-212115` … `20261123-215544` and
      `20261123-220101-capacity-sweep` (table, report, plot) on S3 under `runs/`.
+  2c. With the architecture fixed, the rest of step 2 in one chained run
+     (`src/modeling/run_tuning_sweep.py`): learning rate {3e-4, 1e-3, 3e-3} (the best) ->
+     dropout {0, 0.1, 0.3, 0.5} and weight decay {1e-5, 1e-4, 1e-3, 1e-2} (each: the most
+     regularization within 1 SE of the best; the 1-SE rule's direction, as in D6, prefers
+     the simpler model) -> D6's 11 input configurations (D6's rule). Dropout and weight
+     decay were added because training loss keeps falling while the early-stopping loss
+     barely improves after the first epoch. Runs whose settings match an earlier run are
+     reused, not retrained.
   3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
      $m \in \{4, 16, 64, 128\}$.
   4. Seeds (3) only on final models; final runs on all 3 rotations for both D4 variants.

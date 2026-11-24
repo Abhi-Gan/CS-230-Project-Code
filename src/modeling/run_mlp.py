@@ -142,6 +142,9 @@ def main():
     p.add_argument("--full-info", action="store_true",
                    help="train the full-information MLP (no bottleneck, D3) and score its own "
                         "predictions; the ceiling check (ceiling_check.py)")
+    p.add_argument("--print-settings", action="store_true",
+                   help="print the settings run_info.json would record (JSON) and exit; "
+                        "loads no data (run_tuning_sweep.py uses it to reuse matching runs)")
     p.add_argument("--dry-run", action="store_true",
                    help="time 30 training steps and estimate the run; write nothing")
     C.add_target_args(p, default_variant="main")
@@ -157,6 +160,14 @@ def main():
     ladder = tuple(m for m in M.LADDER if m <= args.dim)
     if args.dim not in ladder:
         sys.exit(f"--dim must be a ladder width {M.LADDER}")
+    settings = dict(width=args.width, gamma=args.gamma, scale_fn=R.chunk_scale, hidden=hidden,
+                    dim=args.dim, ladder=ladder, dropout=args.dropout, lr=args.lr,
+                    weight_decay=args.weight_decay, batch_size=args.batch_size,
+                    max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
+                    full_info=args.full_info)
+    if args.print_settings:   # what run_info.json's "settings" will hold; no data loaded
+        print(json.dumps({k: v for k, v in settings.items() if k != "scale_fn"}))
+        return
 
     ds = D.load_dataset(args.split_file, tracts_path=args.tracts, variables_path=args.variables,
                         cache_path=args.cache, exclude_families=args.exclude_family,
@@ -178,11 +189,6 @@ def main():
     n_loss = int((u > 0).sum())
     widths = list(range(1, args.dim + 1)) if args.probe_widths == "all" else list(ladder)
     probe_cfg = [(m, 1.0) for m in widths]
-    settings = dict(width=args.width, gamma=args.gamma, scale_fn=R.chunk_scale, hidden=hidden,
-                    dim=args.dim, ladder=ladder, dropout=args.dropout, lr=args.lr,
-                    weight_decay=args.weight_decay, batch_size=args.batch_size,
-                    max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
-                    full_info=args.full_info)
     puma = ds.tracts["puma_id"].astype(str).to_numpy()[rows]
 
     print(f"Split: {args.split_file}; {len(rows):,} training-pool tracts in {K} PUMA-grouped "
