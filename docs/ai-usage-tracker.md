@@ -169,3 +169,14 @@ Claude Code should automatically track AI usage for us to disclose here:
   gap (not committed to this repo).
 - Wrote `src/notebooks/explore_data.ipynb` (visualizes the held-out-PUMA/buffer/train
   split), plus a follow-up legend fix.
+
+## 2026-11-20 — Claude Code (Opus 5.5), Anthony
+
+- MLP ceiling check: added the full-information MLP (D3; `mlp.FullInfoMLP`, no embedding
+  bottleneck, scored on its own validation predictions) as `run_mlp.py --full-info`, and
+  `src/modeling/ceiling_check.py`, which compares ridge on full MIND, the full-information
+  MLP and the Matryoshka probe on the same folds with paired fold-jackknife SEs, to tell
+  whether a better MLP or the MIND embedding limits R^2. Added the full-information run to
+  `run_training.sh`. Tests in `test_mlp.py` (U12-U14, E8-E9b): scoring against a hand
+  computation, the model learning a known nonlinear signal, end-to-end runs and the
+  check's refusals. Not yet run on the real data.

@@ -17,9 +17,10 @@ never be committed.)
 | `run_mlp.py` | Trains it on the split file's folds and scores the embedding with ridge probes (U5), like the baseline; `--train-targets` picks the training-target variant (D12(b); default `main`, the pruned design) |
 | `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
 | `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
+| `ceiling_check.py` | Is the MLP or MIND what limits R^2? Ridge on MIND vs the full-information MLP (`run_mlp.py --full-info`, D3) vs the Matryoshka probe, with paired jackknife SEs |
 | `compare_runs.py` | Compares a comparison run with the main-design run: paired jackknife over folds, D12's decision rule |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
-| `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs |
+| `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py` |
 | `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
 
 ## Before a run
@@ -53,7 +54,8 @@ never be committed.)
 ## Running Training (EC2)
 
 Once "Before a run"'s prerequisites are done, run everything for a milestone (the
-ridge baseline's three CV comparisons and the MLP's main design) in one unattended job
+ridge baseline's three CV comparisons, the MLP's main design and the full-information
+MLP) in one unattended job
 on EC2 (suggested reading: [Running a Job on an EC2 Instance](../../docs/AWS-Setup.md#running-a-job-on-an-ec2-instance)):
 
     cd src/modeling
@@ -239,6 +241,22 @@ initialization and batch order. `--allow-incomplete-build` works as for the base
 analysis's main design, `pruned` (or `all` under its fallback); `all` and `reliability`
 are the comparisons. Only the loss weights change; every variant is scored on the same
 evaluation set, so runs compare. Headline subtotals get loss weight 0 in every variant.
+
+**Ceiling check: is the MLP or MIND the limit?** Before tuning the MLP, check how much a
+better network could gain. `--full-info` trains the same network with no embedding
+bottleneck (D3's full-information MLP: MIND -> hidden layers -> every target) on the same
+fit / stop tracts, and scores its own predictions on each validation fold (no probes):
+
+    python run_mlp.py --split-file ../../data/processed/splits/splits.parquet --full-info
+    python ceiling_check.py --ridge ../../data/runs/<ridge --cv split run> \
+        --full-info ../../data/runs/<mlpfull run> --matryoshka ../../data/runs/<mlp run>
+
+It prints the three models' weighted mean R^2 and the paired differences (same folds, so
+the SE is of the difference). If the full-information MLP barely beats ridge, the
+network finds little that a linear model on MIND misses, and tuning it won't raise R^2
+much; if the Matryoshka probe is well below the full-information MLP, that gap is what
+MLP work can win back. The hyperparameter flags (`--hidden`, `--lr`, `--dropout`, ...)
+apply to `--full-info` too; give both MLP runs the same ones.
 
 **Comparing variants** (the decision rule is fixed in D12):
 
