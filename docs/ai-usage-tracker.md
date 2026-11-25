@@ -180,3 +180,34 @@ Claude Code should automatically track AI usage for us to disclose here:
   `run_training.sh`. Tests in `test_mlp.py` (U12-U14, E8-E9b): scoring against a hand
   computation, the model learning a known nonlinear signal, end-to-end runs and the
   check's refusals. Not yet run on the real data.
+- Ran the ceiling check on the real data with Anthony (full-information MLP 0.158, ridge
+  0.168, Matryoshka probe 0.174 R^2) and read the three ridge CV comparisons (random 0.262,
+  split-nobuffer 0.184, split 0.168) to separate overfitting from spatial shift.
+- Multi-point MIND input (D10): wrote `src/data_retrieval/build_multipoint_cache.py`
+  (population-weighted mean of MIND over 2020 block-group centers of population; tracts
+  without one keep their single point; a drop-in cache for `--cache`),
+  `src/modeling/compare_inputs.py` (paired comparison of two runs differing only in their
+  input, for D10's switch gate), data inventory A2b/C3b and README sections. Tests:
+  `test_multipoint_cache.py` (M1-M6, synthetic block groups incl. the Connecticut remap,
+  stand-in MIND) and `test_mlp.py` E10. Not yet run on real data; the block-group file's
+  column names are assumed from the tract file's format.
+- Read the multi-point run's log and outputs from S3 and compared the caches: the
+  multi-point embeddings differ from the single-point ones by about 0.001 SD per tract
+  (nearest tracts differ by about 0.04 SD), and ridge moved from 0.1679 to 0.1680.
+  Found and fixed a column swap in `compare_inputs.py`'s table (test E10c).
+- Recorded the team's decision (keep the single point) as D10's result in
+  `docs/design-decisions.md` and the data inventory (A2b/C3b, D1).
+- Capacity sweep: wrote `src/modeling/capacity_sweep.py` (D6 metric and jackknife SE
+  per architecture, selection by the 1-SE rule as in D6, CSV/report/SVG plot) and
+  `run_capacity_sweep.sh` (8 architectures on EC2, then the selection), following the
+  team's plan to select by the rule rather than by eye; `run_mlp.py` now records n_params.
+  Tests U15, E11, E11b in `test_mlp.py`. Documented in the modeling README and D11.
+- (11/23) Anthony ran the sweep on EC2; Claude downloaded it, recomputed the selection
+  locally (same result), moved an overlapping plot label, and recorded the result in D11
+  (512,512 selected; the curve is flat within about 2 SE).
+- (11/23) Made 512,512 the default. Generalized `capacity_sweep.py` to other settings
+  (`--vary`: the most dropout/weight decay within 1 SE, the best learning rate, D6's
+  input rule) and wrote `run_tuning_sweep.py` (D11's sequential stages, reusing runs with
+  matching settings via the new `run_mlp.py --print-settings`). Tests U16 and E12. The
+  team chose to run D11's tuning next; the stage values and rules were proposed by Claude
+  and are recorded in D11 (step 2c). Not yet run on real data.

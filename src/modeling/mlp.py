@@ -77,7 +77,7 @@ def target_transform(Y: np.ndarray, rows: np.ndarray):
 
 
 class MatryoshkaMLP(keras.Model):
-    def __init__(self, n_targets: int, hidden=(1024, 1024), dim: int = 128, ladder=LADDER,
+    def __init__(self, n_targets: int, hidden=(512, 512), dim: int = 128, ladder=LADDER,
                  dropout: float = 0.1, **kw):
         super().__init__(**kw)
         if max(ladder) > dim:
@@ -101,7 +101,7 @@ class FullInfoMLP(keras.Model):
     """MIND -> hidden layers -> all targets, no bottleneck (D3). call() returns
     (last hidden layer, [predictions]) so train_fold treats it as a one-head ladder."""
 
-    def __init__(self, n_targets: int, hidden=(1024, 1024), dropout: float = 0.1, **kw):
+    def __init__(self, n_targets: int, hidden=(512, 512), dropout: float = 0.1, **kw):
         super().__init__(**kw)
         if not hidden:
             raise ValueError("the full-information MLP needs at least one hidden layer")
@@ -133,7 +133,7 @@ def _batches(n, size, rng=None):
 
 
 def train_fold(X, Y, u, fit_rows, stop_rows, *, width=3072, gamma=1.0, scale_fn,
-               hidden=(1024, 1024), dim=128, ladder=LADDER, dropout=0.1, lr=1e-3,
+               hidden=(512, 512), dim=128, ladder=LADDER, dropout=0.1, lr=1e-3,
                weight_decay=1e-4, batch_size=512, max_epochs=100, patience=10,
                seed=0, log=print, max_steps=None, full_info=False):
     """Train one model on fit_rows, stopping early on stop_rows (the split file's fit and
