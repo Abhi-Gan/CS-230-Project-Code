@@ -230,7 +230,7 @@ def runner_tests(tmp: Path):
     code = rp.root / "src" / "modeling"
     code.mkdir(parents=True)
     for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py",
-              "run_common.py", "target_variants.py", "compare_runs.py", "ceiling_check.py"):
+              "run_common.py", "target_variants.py", "compare_runs.py", "ceiling_check.py", "compare_inputs.py"):
         shutil.copy(HERE / f, code / f)
     # a headline subtotal that isn't a training target: scored, never trained on (D15)
     v = pd.read_csv(rp.acs / "variables.csv")
@@ -389,6 +389,52 @@ def runner_tests(tmp: Path):
         d, se, *_ = CC.paired(a, a, np.where(sf["eval_only"], 0.0, sf["weights"]))
         ok("E9b a run compared with itself: difference 0, paired SE 0", d == 0 and se == 0 and K > 1,
            (d, se))
+
+    # E10: compare_inputs.py (D10's switch gate: two runs that differ only in their input)
+    if rdir and arts:
+        r1 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", rdir[0],
+                             "--b", rdir[0]], capture_output=True, text=True)
+        r2 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", arts[0].parent,
+                             "--b", arts[0].parent], capture_output=True, text=True)
+        r3 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", rdir[0],
+                             "--b", fa[0].parent if fa else arts[0].parent],
+                            capture_output=True, text=True)
+        good = (r1.returncode == 0 and "+0.0000" in r1.stdout and "does not pass" in r1.stdout
+                and r2.returncode == 0 and "m 8" in r2.stdout and "m 3 " not in r2.stdout
+                and r3.returncode != 0 and "compare like with like" in r3.stderr)
+        ok("E10 compare_inputs.py: a run against itself gives b - a = 0 and the gate does not "
+           "pass (ridge and Matryoshka, ladder widths only); a ridge run against an MLP run is "
+           "refused", good, r1.stdout + r1.stderr + r2.stdout + r2.stderr + r3.stderr)
+        one = rp.root / "ridge_one" / "artifacts"
+        one.mkdir(parents=True)
+        shutil.copy(Path(rdir[0]) / "artifacts" / "run_info.json", one / "run_info.json")
+        z = dict(np.load(Path(rdir[0]) / "artifacts" / "scores.npz"))
+        for k in ("SSE", "R2"):
+            z[k] = z[k][:, [0]]
+        z["configs"] = z["configs"][[0]]
+        np.savez(one / "scores.npz", **z)
+        r4 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", rdir[0],
+                             "--b", one.parent], capture_output=True, text=True)
+        lab = f"w{int(z['configs'][0][0])} g{z['configs'][0][1]:g}"
+        worse = rp.root / "ridge_worse" / "artifacts"
+        worse.mkdir(parents=True)
+        shutil.copy(Path(rdir[0]) / "artifacts" / "run_info.json", worse / "run_info.json")
+        zw = dict(np.load(Path(rdir[0]) / "artifacts" / "scores.npz"))
+        zw["SSE"] = zw["SSE"] * 1.2                      # b fits worse on every target
+        np.savez(worse / "scores.npz", **zw)
+        r5 = subprocess.run([sys.executable, str(code / "compare_inputs.py"), "--a", rdir[0],
+                             "--b", worse.parent], capture_output=True, text=True)
+        row = [ln.split() for ln in r5.stdout.splitlines() if ln.strip().startswith(lab)]
+        good5 = (r5.returncode == 0 and len(row) == 1 and float(row[0][2]) > float(row[0][3])
+                 and float(row[0][4]) < 0 and "b is better on 0 of" in r5.stdout
+                 and "does not pass" in r5.stdout)
+        ok("E10c compare_inputs.py puts each run in its own column: a run with 20% more "
+           "error as b scores lower under b, b - a < 0, better on 0 targets", good5,
+           r5.stdout + r5.stderr)
+        ok("E10b compare_inputs.py compares only the configurations both runs scored (a "
+           "one-configuration copy of a ridge run: one row, difference 0)",
+           r4.returncode == 0 and r4.stdout.count("+0.0000") >= 2 and f"At {lab}" in r4.stdout,
+           r4.stdout + r4.stderr)
 
     rc, log = run("--width", "100")
     rc2, log2 = run("--dim", "12")
