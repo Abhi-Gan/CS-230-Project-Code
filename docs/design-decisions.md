@@ -324,6 +324,21 @@ made are tracked as GitHub issues (U1-U6).
      Adopted 11/25 as `run_mlp.py`'s defaults: `--lr 1e-3 --dropout 0.3 --weight-decay
      1e-2 --width 128 --gamma 1` (497k parameters). Every later MLP run (fixed-size
      baselines, seeds, family holdout) uses them unless stated otherwise.
+  2d. Reliability ceiling (11/25, before more model work): how much R^2 is left to
+     win. ACS values are survey estimates with published SEs; a model that knew every
+     tract's true value would still miss the sampling noise. Per target and validation
+     fold, on the scores' own rows and SST, the oracle's expected SSE is
+     $\sum_i \mathrm{SE}_i^2$ (on the model's scale: SE / value for logged targets), so
+     its pooled $R^2$ is $1 - \sum_f \sum_i \mathrm{SE}_i^2 / \sum_f \mathrm{SST}_f$ (U1's
+     reliability on the scored folds). Tracts with a value but no SE take the fold's mean
+     $\mathrm{SE}^2$; a target with SEs on under half its tracts gets no ceiling. Reported:
+     the weighted mean ceiling (report weights, jackknife SE), and for each run the gap
+     to it (paired jackknife), the share reached, and Spearman($R^2$, ceiling) over
+     targets. It bounds only sampling noise; what MIND can't see lowers the reachable
+     $R^2$ further. How to read it, fixed now: a large gap (the model reaches well under
+     half the ceiling) keeps input work (neighborhood MIND, other inputs) worthwhile; a
+     small one means the write-up says the model is near the noise limit and further
+     tuning stops. Code: `reliability_ceiling.py`.
   3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
      $m \in \{4, 16, 64, 128\}$.
   4. Seeds (3) only on final models; final runs on all 3 rotations for both D4 variants.
