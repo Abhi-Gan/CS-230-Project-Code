@@ -197,3 +197,17 @@ Claude Code should automatically track AI usage for us to disclose here:
   Found and fixed a column swap in `compare_inputs.py`'s table (test E10c).
 - Recorded the team's decision (keep the single point) as D10's result in
   `docs/design-decisions.md` and the data inventory (A2b/C3b, D1).
+- Capacity sweep: wrote `src/modeling/capacity_sweep.py` (D6 metric and jackknife SE
+  per architecture, selection by the 1-SE rule as in D6, CSV/report/SVG plot) and
+  `run_capacity_sweep.sh` (8 architectures on EC2, then the selection), following the
+  team's plan to select by the rule rather than by eye; `run_mlp.py` now records n_params.
+  Tests U15, E11, E11b in `test_mlp.py`. Documented in the modeling README and D11.
+- (11/23) Anthony ran the sweep on EC2; Claude downloaded it, recomputed the selection
+  locally (same result), moved an overlapping plot label, and recorded the result in D11
+  (512,512 selected; the curve is flat within about 2 SE).
+- (11/23) Made 512,512 the default. Generalized `capacity_sweep.py` to other settings
+  (`--vary`: the most dropout/weight decay within 1 SE, the best learning rate, D6's
+  input rule) and wrote `run_tuning_sweep.py` (D11's sequential stages, reusing runs with
+  matching settings via the new `run_mlp.py --print-settings`). Tests U16 and E12. The
+  team chose to run D11's tuning next; the stage values and rules were proposed by Claude
+  and are recorded in D11 (step 2c). Not yet run on real data.

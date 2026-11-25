@@ -35,6 +35,7 @@ import mlp as M  # noqa: E402
 import ridge_cp as R  # noqa: E402
 import run_mlp as RM  # noqa: E402
 import ceiling_check as CC  # noqa: E402
+import capacity_sweep as CS  # noqa: E402
 
 RESULTS, NAMES = [], []
 
@@ -219,6 +220,32 @@ def unit_tests():
        t_["full_info"] and r2f[2] > 0.5 and r2f[4] > 0.5
        and np.allclose(Pv, raw * t_["sd_y"] + t_["mu_y"], atol=1e-4))
 
+    c1, b1, e1 = CS.select_1se([0.10, 0.12, 0.125, 0.124], [0.01, 0.01, 0.004, 0.01],
+                               [100, 200, 300, 400])
+    c2, b2, _ = CS.select_1se([0.10, 0.12, 0.125, 0.124], [0.01, 0.01, 0.006, 0.01],
+                              [100, 200, 300, 400])
+    c3, _, _ = CS.select_1se([0.12, 0.125, 0.121], [0.01, 0.006, 0.01], [300, 400, 300])
+    ok("U15 the 1-SE rule: fewest parameters among those within the best's SE of the best "
+       "(ties on size go to the higher metric)",
+       (c1, b1, list(e1)) == (2, 2, [False, False, True, True]) and (c2, b2) == (1, 2) and c3 == 2,
+       (c1, b1, list(e1), c2, c3))
+
+    mk = lambda m, s, **kw: dict(metric=m, se=s, n_params=1, **kw)  # noqa: E731
+    dro = [mk(0.120, 0.004, dropout=0.0), mk(0.125, 0.004, dropout=0.1),
+           mk(0.122, 0.004, dropout=0.3), mk(0.110, 0.004, dropout=0.5)]
+    lrs = [mk(0.120, 0.01, lr=3e-4), mk(0.125, 0.01, lr=1e-3), mk(0.124, 0.01, lr=3e-3)]
+    inp = [mk(0.110, 0.003, width=64, gamma=1.0), mk(0.123, 0.003, width=512, gamma=1.0),
+           mk(0.125, 0.003, width=3072, gamma=1.0), mk(0.128, 0.004, width=3072, gamma=3.0),
+           mk(0.126, 0.004, width=3072, gamma=10.0), mk(0.120, 0.004, width=3072, gamma=100.0)]
+    cd, _, _ = CS.select(dro, "dropout")
+    cl, _, _ = CS.select(lrs, "lr")
+    ci, bi, gi = CS.select(inp, "input")
+    ok("U16 the other rules: the most dropout within 1 SE (0.3); the best learning rate "
+       "(1e-3, though 3e-3 is within 1 SE); D6's input rule (truncation winner w512, penalty "
+       "winner gamma 10, the higher of the two: gamma 10)",
+       cd == 2 and cl == 1 and [g["winner"] for g in gi] == [1, 4] and ci == 4 and bi == 3,
+       (cd, cl, ci, bi, [g["winner"] for g in gi]))
+
     ok("U10 d6_auc is the curve's average height over log2 m (hand computation)",
        np.isclose(RM.d6_auc([1, 2, 4, 8], [0.1, 0.2, 0.4, 0.4], (1, 2, 4, 8)),
                   ((0.1 + 0.2) / 2 + (0.2 + 0.4) / 2 + (0.4 + 0.4) / 2) / 3))
@@ -230,7 +257,8 @@ def runner_tests(tmp: Path):
     code = rp.root / "src" / "modeling"
     code.mkdir(parents=True)
     for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py",
-              "run_common.py", "target_variants.py", "compare_runs.py", "ceiling_check.py", "compare_inputs.py"):
+              "run_common.py", "target_variants.py", "compare_runs.py", "ceiling_check.py", "compare_inputs.py",
+              "capacity_sweep.py", "run_tuning_sweep.py"):
         shutil.copy(HERE / f, code / f)
     # a headline subtotal that isn't a training target: scored, never trained on (D15)
     v = pd.read_csv(rp.acs / "variables.csv")
@@ -435,6 +463,81 @@ def runner_tests(tmp: Path):
            "one-configuration copy of a ridge run: one row, difference 0)",
            r4.returncode == 0 and r4.stdout.count("+0.0000") >= 2 and f"At {lab}" in r4.stdout,
            r4.stdout + r4.stderr)
+
+    # E11: capacity_sweep.py on three architectures (E2's run is hidden 32)
+    before = set(runs.glob("*-mlp-split-*"))
+    for h in ("16", "16,16"):
+        run("--hidden", h)
+    new = sorted(set(runs.glob("*-mlp-split-*")) - before)
+    sweep = [str(arts[0].parent)] + [str(d) for d in new] if arts else []
+    so = rp.root / "sweep_out"
+    r6 = subprocess.run([sys.executable, str(code / "capacity_sweep.py"), *sweep, "--out-dir", so],
+                        capture_output=True, text=True)
+    good = r6.returncode == 0 and len(new) == 2
+    if good:
+        cs = pd.read_csv(so / "capacity_sweep.csv")
+        infos = {json.loads((Path(r) / "artifacts" / "run_info.json").read_text())["run_id"]:
+                 json.loads((Path(r) / "artifacts" / "run_info.json").read_text()) for r in sweep}
+        logged = {",".join(map(str, i["settings"]["hidden"])): (i["d6_auc"], i["n_params"])
+                  for i in infos.values()}
+        best = cs["metric"].idxmax()
+        thr = cs.loc[best, "metric"] - cs.loc[best, "se"]
+        elig = cs[cs["metric"] >= thr]
+        good = (len(cs) == 3 and int(cs["selected"].sum()) == 1
+                and all(np.isclose(r.metric, logged[str(r.hidden)][0]) and
+                        r.n_params == logged[str(r.hidden)][1] for r in cs.itertuples())
+                and cs.loc[cs["selected"], "n_params"].iloc[0] == elig["n_params"].min()
+                and (cs["se"] > 0).all() and list(cs["n_params"]) == sorted(cs["n_params"])
+                and (so / "capacity_sweep.svg").read_text().startswith("<svg")
+                and "1-SE rule" in (so / "report.txt").read_text())
+    ok("E11 capacity_sweep.py: three architectures; the D6 metric and parameter counts match "
+       "each run's run_info; the selection is the smallest within 1 SE of the best; CSV, SVG "
+       "and report written", good, r6.stdout + r6.stderr)
+    before = set(runs.glob("*-mlp-split-*"))
+    run("--hidden", "8", "--lr", "0.01")
+    odd = sorted(set(runs.glob("*-mlp-split-*")) - before)
+    r7 = subprocess.run([sys.executable, str(code / "capacity_sweep.py"), *sweep, *map(str, odd),
+                         "--out-dir", rp.root / "sweep_bad"], capture_output=True, text=True)
+    r8 = subprocess.run([sys.executable, str(code / "capacity_sweep.py"), sweep[0] if sweep else "",
+                         sweep[0] if sweep else "", "--out-dir", rp.root / "sweep_dup"],
+                        capture_output=True, text=True)
+    ok("E11b capacity_sweep.py refuses a run that differs in more than its hidden layers "
+       "(here lr), and the same architecture twice",
+       r7.returncode != 0 and "['lr']" in r7.stderr and r8.returncode != 0
+       and "same hidden layers" in r8.stderr, r7.stderr + r8.stderr)
+
+    # E12: run_tuning_sweep.py chains two stages and reuses runs whose settings match
+    if arts:
+        before = set(runs.glob("*-mlp-split-*"))
+        small = ["--width", "256", "--hidden", "32", "--dim", "8", "--max-epochs", "3",
+                 "--patience", "2", "--batch-size", "64", "--probe-widths", "all"]
+        r9 = subprocess.run([sys.executable, str(code / "run_tuning_sweep.py"), "--split-file",
+                             str(split_path), "--stages", "lr,input", "--values", "lr=0.001,0.01",
+                             "--values", "input=64:1,256:1,256:3", "--reuse",
+                             str(arts[0].parent), *small], capture_output=True, text=True)
+        new = sorted(set(runs.glob("*-mlp-split-*")) - before)
+        tdirs = sorted(runs.glob("*-tuning-sweep"))
+        good = r9.returncode == 0 and len(new) == 3 and len(tdirs) == 1
+        if good:
+            t = tdirs[0]
+            s_lr = json.loads((t / "lr" / "selected.json").read_text())
+            s_in = json.loads((t / "input" / "selected.json").read_text())
+            lr_csv = pd.read_csv(t / "lr" / "lr_sweep.csv")
+            in_csv = pd.read_csv(t / "input" / "input_sweep.csv")
+            lr_best = float(lr_csv.loc[lr_csv["metric"].idxmax(), "lr"])
+            infos = [json.loads((d / "artifacts" / "run_info.json").read_text())["settings"]
+                     for d in new]
+            summ = (t / "summary.txt").read_text()
+            good = (len(lr_csv) == 2 and str(arts[0].parent) in set(lr_csv["run"])
+                    and s_lr["settings"]["lr"] == lr_best
+                    and len(in_csv) == 3 and set(in_csv["family"]) == {"truncation", "penalty"}
+                    and sorted((i["lr"], i["width"], i["gamma"]) for i in infos)
+                    == sorted([(0.01, 256, 1.0), (lr_best, 64, 1.0), (lr_best, 256, 3.0)])
+                    and " ".join(s_lr["args"] + s_in["args"]) in summ
+                    and (t / "input" / "input_sweep.svg").read_text().startswith("<svg"))
+        ok("E12 run_tuning_sweep.py: the lr stage reuses the matching E2 run (trains 1), its "
+           "best is fixed for the input stage, which reuses the lr winner at 256:1 (trains 2); "
+           "tables, plots and summary written", good, r9.stdout[-3000:] + r9.stderr[-3000:])
 
     rc, log = run("--width", "100")
     rc2, log2 = run("--dim", "12")

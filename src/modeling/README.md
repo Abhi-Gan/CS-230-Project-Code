@@ -18,6 +18,8 @@ never be committed.)
 | `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
 | `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
 | `ceiling_check.py` | Is the MLP or MIND what limits R^2? Ridge on MIND vs the full-information MLP (`run_mlp.py --full-info`, D3) vs the Matryoshka probe, with paired jackknife SEs |
+| `capacity_sweep.py` | Selects one MLP setting from a sweep of runs by a rule fixed in advance (`--vary`): hidden layers (the capacity sweep, `run_capacity_sweep.sh`: fewest parameters within 1 SE), dropout and weight decay (the most within 1 SE), learning rate (the best), input width/gamma (D6's rule). D6 metric +- jackknife SE per run, a CSV, report, SVG plot and `selected.json` |
+| `run_tuning_sweep.py` | D11's sequential tuning: learning rate -> dropout -> weight decay -> D6's 11 input configurations, each stage's winner (by `capacity_sweep.py`) fixed for the next; reuses runs whose settings match |
 | `compare_inputs.py` | Compares two runs of the same model that differ only in their input cache (e.g. single vs multi-point MIND, D10's switch gate), paired over folds |
 | `compare_runs.py` | Compares a comparison run with the main-design run: paired jackknife over folds, D12's decision rule |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
@@ -258,6 +260,50 @@ network finds little that a linear model on MIND misses, and tuning it won't rai
 much; if the Matryoshka probe is well below the full-information MLP, that gap is what
 MLP work can win back. The hyperparameter flags (`--hidden`, `--lr`, `--dropout`, ...)
 apply to `--full-info` too; give both MLP runs the same ones.
+
+**Choosing the architecture (capacity sweep).** `run_capacity_sweep.sh` trains the
+Matryoshka MLP once per hidden-layer configuration (8 of them, 1 to 4 layers, about 2M to
+12M parameters) on the PUMA-grouped CV folds with fold buffers, everything else fixed,
+then runs `capacity_sweep.py` on those runs. On EC2:
+
+    cd src/modeling && tmux new -s capacity
+    ./run_capacity_sweep.sh ; sudo shutdown -h now
+
+`capacity_sweep.py` scores each architecture by D6's metric (recomputed from `scores.npz`
+and checked against the run's own) with a jackknife SE over folds, and selects by the
+1-SE rule, fixed in advance: among the architectures within 1 SE of the best (the best's
+SE), the one with the fewest parameters. It refuses runs that differ in anything but
+`--hidden`. The plot (`capacity_sweep.svg`) shows the metric +- SE against parameters
+with the 1-SE band; the justification in the write-up is the rule, consistent with D6's
+input-width selection, not the curve's shape. To rerun the selection on existing runs:
+
+    python capacity_sweep.py ../../data/runs/<run> ../../data/runs/<run> ...
+
+**Tuning the other settings (D11).** With the architecture fixed (512,512, now the
+default), `run_tuning_sweep.py` tunes one setting at a time, each stage's winner fixed
+for the stages after it:
+
+| stage | values | rule (fixed in advance) |
+|---|---|---|
+| `lr` | 3e-4, 1e-3, 3e-3 | the best (no simpler direction) |
+| `dropout` | 0, 0.1, 0.3, 0.5 | the most dropout within 1 SE of the best |
+| `weight_decay` | 1e-5, 1e-4, 1e-3, 1e-2 | the most weight decay within 1 SE |
+| `input` | D6's 11 (width, gamma) | D6's rule |
+
+A planned run whose exact settings (`run_mlp.py --print-settings`) match an existing run
+is reused, not retrained: the previous stage's winner, and any run given with `--reuse`
+(e.g. the capacity sweep's 512,512 run, which is the lr stage's 1e-3). On EC2, about 18
+new runs, 1.5 h:
+
+    cd src/modeling && tmux new -s tuning
+    python run_tuning_sweep.py --split-file ../../data/processed/splits/splits.parquet \
+        --reuse ../../data/runs/<the 512,512 capacity run> --s3 s3://cs-230-data/runs/ \
+        ; sudo shutdown -h now
+
+`--plan` prints the first stage's runs (train or reuse) without training; `--stages` and
+`--values STAGE=v1,v2` change the plan; other arguments go to every `run_mlp.py` run.
+The result is `data/runs/<UTC>-tuning-sweep/`: one folder per stage (table, plot, report,
+`selected.json`) and `summary.txt` with the final `run_mlp.py` arguments.
 
 **Comparing variants** (the decision rule is fixed in D12):
 
