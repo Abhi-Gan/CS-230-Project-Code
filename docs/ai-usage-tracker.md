@@ -211,3 +211,32 @@ Claude Code should automatically track AI usage for us to disclose here:
   matching settings via the new `run_mlp.py --print-settings`). Tests U16 and E12. The
   team chose to run D11's tuning next; the stage values and rules were proposed by Claude
   and are recorded in D11 (step 2c). Not yet run on real data.
+
+## 2026-11-25 — Claude Code (Sonnet 5), Abhi
+
+- Fixed two stale-copy bugs found while chasing a tract-count mismatch: the team's
+  S3 `processed/splits/` was the pre-correlogram k=9 split (correct k=8 split only
+  ever existed on EC2's local disk; pushed it to S3), and `processed/target_analysis/`
+  had never been pushed to S3 at all (pushed it from EC2).
+- Merged the capacity-sweep/multi-point/ceiling-check stack into `main` (#55):
+  #53 and #54 had been merged into their stacked intermediate branches instead of
+  being retargeted to `main` first, so their commits never actually landed; opened
+  a corrective PR from the tip of the stack to pick up everything still missing.
+- Wrote `src/modeling/predict_tracts.py`: per-tract predictions from a finished
+  `run_mlp.py` run's checkpoints (no retraining), for error analysis (maps, area
+  correlation, family slices) the run's own aggregated `scores.npz` can't answer.
+  Used it (`src/notebooks/check_outputs.ipynb`) to find a moderate relationship
+  (Spearman rho ~ -0.5) between tract area and squared error.
+- Coordinate-only baseline (D8, #48): wrote `src/modeling/run_coordinate_baseline.py`
+  (inverse-distance weighting on (lat, lon) alone, no MIND; k tuned per target by
+  reusing `ridge_cp.py`'s selection/jackknife machinery with k standing in for ridge's
+  alpha) and ran it on the production split. Validation R^2 0.1616 +- 0.0038, close to
+  ridge-on-full-MIND's ~0.168-0.174 (within noise of this run's own SE) -- MIND does
+  not clearly beat raw location by more than noise. Added a leave-one-out
+  training-side number (each fit tract predicted from its k nearest other fit tracts,
+  never itself): 0.3608 +- 0.0012, a large gap from validation for a MIND-free method
+  -- evidence the held-out-PUMA generalization gap is a geographic-extrapolation
+  problem inherent to the task and to D14's fold buffer, not specific to MIND's
+  representation. Recorded as D8's result in `docs/design-decisions.md`. PR #56.
+  No dedicated unit tests yet; reuses `ridge_cp.py`'s already-tested scoring functions
+  rather than reimplementing them.

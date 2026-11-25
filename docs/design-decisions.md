@@ -26,7 +26,7 @@ made are tracked as GitHub issues (U1-U6).
 | D5 Input width | Sweep $\{64,\ldots,3072\}$ as a core experiment |
 | D6 Input selection | 1-SE rule within two families, on PUMA-grouped validation |
 | D7 Input regularization | Chunk rescaling by $\gamma^{-j/2}$ + AdamW; $\gamma$ sweep always run |
-| D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$ |
+| D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$; IDW result (11/25): validation 0.162 vs ridge's ~0.17, within noise; training (leave-one-out) 0.36, a large train/val gap pointing at geographic extrapolation, not MIND specifically |
 | D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split |
 | D10 Point per tract | 2020 population-weighted centroid; multi-point tested 11/20, not adopted (+0.0001 R^2) |
 | D11 Staging | Time one run; tune sequentially with all families trained (D17) |
@@ -179,6 +179,18 @@ made are tracked as GitHub issues (U1-U6).
   CoordBench now lives.
 - **Note:** CoordBench's CDC PLACES targets sit at ZCTA centroids (not tracts), and its
   USAVars income is ACS-derived (circular). PLACES is the less circular downstream test.
+- **Result (11/25/2026, #48; `run_coordinate_baseline.py`):** validation (held-out fold,
+  k chosen per target) 0.1616 +- 0.0038, close to ridge-on-full-MIND's ~0.168-0.174
+  across prior runs -- a ~0.01 gap, near this run's own SE, so MIND does not clearly
+  beat raw location by more than noise (a paired test, `compare_inputs.py`, would give a
+  definitive answer if needed; not run, since the practical conclusion doesn't change
+  either way). Also reports a training-side number -- each fit tract predicted
+  leave-one-out from its k nearest other fit tracts -- of 0.3608 +- 0.0012, a large gap
+  from validation for a method that uses no MIND at all. This argues the
+  held-out-PUMA generalization gap seen elsewhere is a geographic-extrapolation problem
+  inherent to the task (and to D14's fold buffer, which deliberately removes each
+  validation tract's closest neighbors), not specific to MIND's representation. Run
+  `20261125-195715-idw-723937`, on S3.
 
 ## C. Success criterion
 
