@@ -11,6 +11,7 @@ never be committed.)
 | `data.py` | Loads ACS targets (C1, C2), MIND inputs (C3) and the split (C4), aligned by GEOID, with read-side guards |
 | `ridge_cp.py` | Chunked-penalty ridge on MIND (D8) with exact cross-validation from per-fold sums |
 | `run_ridge_baseline.py` | Runs the D8 baseline over D6's 11 configurations and writes results to `data/runs/` |
+| `run_coordinate_baseline.py` | The coordinate-only baseline (D8, #48): inverse-distance weighting on (lat, lon) alone, no MIND; also reports a leave-one-out training-side number for comparison |
 | `correlogram.py` | Residual correlogram by neighbor rank, and the k rule (U4) |
 | `buffer_correlogram.py` | Chooses U4's buffer k (`build_splits.py --buffer-k`) from D8's out-of-fold residuals (#28) |
 | `mlp.py` | The Matryoshka MLP (D1, D2, D7); fits on the split file's fit tracts and stops early on its stop tracts (D14) |
@@ -317,7 +318,6 @@ the decision set by more than one paired SE and a second seed pair agrees.
 
 ## Not here yet
 
-- the coordinate-IDW baseline (D8);
 - the dimensions-vs-smoothness analysis script (D16; Moran's I per target is already in
   the target analysis);
 - the held-out-PUMA evaluation (used once, at the end).
