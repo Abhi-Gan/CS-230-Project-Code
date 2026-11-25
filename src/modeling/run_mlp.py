@@ -117,7 +117,8 @@ def main():
                                    "can't do held-out-fold alpha selection and says so)")
     p.add_argument("--width", type=int, default=3072, help="MIND input width (a nested width)")
     p.add_argument("--gamma", type=float, default=1.0, help="chunk penalty ratio (D7)")
-    p.add_argument("--hidden", default="1024,1024", help="hidden layer widths")
+    p.add_argument("--hidden", default="512,512",
+                   help="hidden layer widths (512,512: chosen by the 1-SE capacity sweep, D11)")
     p.add_argument("--dim", type=int, default=128, help="embedding width D (D2)")
     p.add_argument("--dropout", type=float, default=0.1)
     p.add_argument("--lr", type=float, default=1e-3)
@@ -141,6 +142,9 @@ def main():
     p.add_argument("--full-info", action="store_true",
                    help="train the full-information MLP (no bottleneck, D3) and score its own "
                         "predictions; the ceiling check (ceiling_check.py)")
+    p.add_argument("--print-settings", action="store_true",
+                   help="print the settings run_info.json would record (JSON) and exit; "
+                        "loads no data (run_tuning_sweep.py uses it to reuse matching runs)")
     p.add_argument("--dry-run", action="store_true",
                    help="time 30 training steps and estimate the run; write nothing")
     C.add_target_args(p, default_variant="main")
@@ -156,6 +160,14 @@ def main():
     ladder = tuple(m for m in M.LADDER if m <= args.dim)
     if args.dim not in ladder:
         sys.exit(f"--dim must be a ladder width {M.LADDER}")
+    settings = dict(width=args.width, gamma=args.gamma, scale_fn=R.chunk_scale, hidden=hidden,
+                    dim=args.dim, ladder=ladder, dropout=args.dropout, lr=args.lr,
+                    weight_decay=args.weight_decay, batch_size=args.batch_size,
+                    max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
+                    full_info=args.full_info)
+    if args.print_settings:   # what run_info.json's "settings" will hold; no data loaded
+        print(json.dumps({k: v for k, v in settings.items() if k != "scale_fn"}))
+        return
 
     ds = D.load_dataset(args.split_file, tracts_path=args.tracts, variables_path=args.variables,
                         cache_path=args.cache, exclude_families=args.exclude_family,
@@ -177,11 +189,6 @@ def main():
     n_loss = int((u > 0).sum())
     widths = list(range(1, args.dim + 1)) if args.probe_widths == "all" else list(ladder)
     probe_cfg = [(m, 1.0) for m in widths]
-    settings = dict(width=args.width, gamma=args.gamma, scale_fn=R.chunk_scale, hidden=hidden,
-                    dim=args.dim, ladder=ladder, dropout=args.dropout, lr=args.lr,
-                    weight_decay=args.weight_decay, batch_size=args.batch_size,
-                    max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
-                    full_info=args.full_info)
     puma = ds.tracts["puma_id"].astype(str).to_numpy()[rows]
 
     print(f"Split: {args.split_file}; {len(rows):,} training-pool tracts in {K} PUMA-grouped "
@@ -234,6 +241,7 @@ def main():
         print(f"\nFold {f}: fitting on {len(fit):,} tracts, early stopping on {len(stop):,} "
               f"({int(fs['gap'][f].sum()):,} in the fold buffer, never used)", flush=True)
         model, tf_, hist = M.train_fold(ds.X, ds.Y, u, fit, stop, **settings)
+        n_params = int(sum(np.prod(v.shape) for v in model.trainable_variables))
         model.save_weights(str(ckpt / f"fold{f}.weights.h5"))
         np.savez(ckpt / f"fold{f}_transforms.npz",
                  **{k: v for k, v in tf_.items() if isinstance(v, np.ndarray)})
@@ -293,7 +301,7 @@ def main():
             "report_weights": args.weights, "n_targets_in_loss": n_loss,
             "n_targets_scored": int(len(cols)), "targets": tset["label"],
             "target_analysis": tset["provenance"], "fold_buffer": True,
-            "d6_auc": auc, "folds": fold_info, "git_commit": git_commit(),
+            "d6_auc": auc, "n_params": n_params, "folds": fold_info, "git_commit": git_commit(),
             "versions": {"tensorflow": tf.__version__, "keras": keras.__version__,
                          "numpy": np.__version__, "pandas": pd.__version__,
                          "scipy": scipy.__version__, "python": sys.version.split()[0]},
@@ -369,6 +377,7 @@ def run_full_info(args, ds, rows, folds, fs, run_folds, tset, settings, puma, hi
               f"scoring {len(val):,} ({int(fs['gap'][f].sum()):,} in the fold buffer, never "
               "used)", flush=True)
         model, tf_, hist = M.train_fold(ds.X, ds.Y, u, fit, stop, **settings)
+        n_params = int(sum(np.prod(v.shape) for v in model.trainable_variables))
         model.save_weights(str(ckpt / f"fold{f}.weights.h5"))
         np.savez(ckpt / f"fold{f}_transforms.npz",
                  **{k: v for k, v in tf_.items() if isinstance(v, np.ndarray)})
@@ -417,6 +426,7 @@ def run_full_info(args, ds, rows, folds, fs, run_folds, tset, settings, puma, hi
             "report_weights": args.weights, "n_targets_in_loss": int((u > 0).sum()),
             "n_targets_scored": int(len(cols)), "targets": tset["label"],
             "target_analysis": tset["provenance"], "fold_buffer": True, "folds": fold_info,
+            "n_params": n_params,
             "git_commit": git_commit(),
             "versions": {"tensorflow": tf.__version__, "keras": keras.__version__,
                          "numpy": np.__version__, "pandas": pd.__version__,

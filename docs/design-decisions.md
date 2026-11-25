@@ -28,7 +28,7 @@ made are tracked as GitHub issues (U1-U6).
 | D7 Input regularization | Chunk rescaling by $\gamma^{-j/2}$ + AdamW; $\gamma$ sweep always run |
 | D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$ |
 | D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split |
-| D10 Point per tract | 2020 population-weighted centroid; switch only on evidence |
+| D10 Point per tract | 2020 population-weighted centroid; multi-point tested 11/20, not adopted (+0.0001 R^2) |
 | D11 Staging | Time one run; tune sequentially with all families trained (D17) |
 | D12 Loss weighting | Uniform across targets; main design trains on the pruned targets (comparisons: all 389, reliability-weighted); pruned targets never scored; inverse-variance deferred |
 | D13 Target families | Option B: the ACS Data Profiles; data-driven clustering as a robustness check only |
@@ -238,6 +238,20 @@ made are tracked as GitHub issues (U1-U6).
   adopted, score a tract by population-weighting its per-point predictions.
 - **Note:** Connecticut's 2020-coded Centers of Population are remapped to the ACS's
   2022 codes through the crosswalk (data inventory A4); done in the national build.
+- **Result (11/20/2026): multi-point tested, not adopted; the single point stays.** Each
+  tract's input was replaced by the population-weighted mean of MIND at its 2020
+  block-group centers of population (data inventory A2b, C3b; 237,381 points, median 3
+  per tract; `build_multipoint_cache.py`). Ridge on held-out-PUMA folds with the fold
+  buffer, width 3072, gamma 1: 0.1679 (single point) vs 0.1680 (multi-point), +0.0001
+  paired over folds (3.8 paired SE; better on 135 of 150 targets). This clears "beyond
+  the error bars" read as > 2 paired SE, but the gain is negligible, so the simpler
+  single point is kept. Why: averaging within a tract moves its MIND embedding by about
+  0.001 SD per dimension, while the nearest tracts (median 1.5 km apart) differ by about
+  0.04 SD, so the within-tract spread is far below the grid check's 0.5 threshold. MIND
+  varies on scales coarser than a tract, which also bounds how much tract-level detail
+  any model on MIND can recover. Runs: `20261110-183400-ridge-split-f36763` (single) and
+  `20261120-234322-ridge-split-b6bac8` (multi-point), on S3; compared with
+  `src/modeling/compare_inputs.py`.
 
 ## E. Experiments
 
@@ -254,6 +268,29 @@ made are tracked as GitHub issues (U1-U6).
      learning rate at full width and $\gamma = 1$
      (3 values, 15 runs) -> the 11 input configurations (55 runs) -> $\lambda$ for D4
      (~4 values, 20 runs). About 90 runs, ~3 h at an estimated 2 min per run.
+  2b. Architecture (hidden layers) by a capacity sweep with the other settings fixed,
+     selected by the 1-SE rule as in D6: D6's metric with a jackknife SE over folds; among
+     the architectures within 1 SE of the best, the fewest parameters
+     (`src/modeling/capacity_sweep.py`, `run_capacity_sweep.sh`).
+     **Result (11/23/2026):** 8 architectures, 1.7M-10.9M parameters, MIND width 3072,
+     $\gamma = 1$, everything else fixed. Metric ± SE: 512 0.1298 ± 0.0033;
+     **512,512 0.1353 ± 0.0025 (best, selected, 2.0M parameters)**; 1024 0.1309 ± 0.0033;
+     1024,1024 0.1347 ± 0.0030; 1024×3 0.1331 ± 0.0023; 1024×4 0.1308 ± 0.0018;
+     2048,1024,512 0.1339 ± 0.0026; 2048,2048 0.1330 ± 0.0027. The 1-SE threshold is
+     0.1328, and five architectures clear it. Two hidden layers beat one at both widths,
+     and depth or width beyond that doesn't help, so the curve is flat. The previous
+     default (1024,1024) is within 1 SE, and its 11/10 run gave 0.1355 against 0.1347
+     here, which is seed noise well under the SE. Selected by the 1-SE rule, consistent
+     with D6's input-width selection. Runs `20261123-212115` … `20261123-215544` and
+     `20261123-220101-capacity-sweep` (table, report, plot) on S3 under `runs/`.
+  2c. With the architecture fixed, the rest of step 2 in one chained run
+     (`src/modeling/run_tuning_sweep.py`): learning rate {3e-4, 1e-3, 3e-3} (the best) ->
+     dropout {0, 0.1, 0.3, 0.5} and weight decay {1e-5, 1e-4, 1e-3, 1e-2} (each: the most
+     regularization within 1 SE of the best; the 1-SE rule's direction, as in D6, prefers
+     the simpler model) -> D6's 11 input configurations (D6's rule). Dropout and weight
+     decay were added because training loss keeps falling while the early-stopping loss
+     barely improves after the first epoch. Runs whose settings match an earlier run are
+     reused, not retrained.
   3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
      $m \in \{4, 16, 64, 128\}$.
   4. Seeds (3) only on final models; final runs on all 3 rotations for both D4 variants.
@@ -263,7 +300,7 @@ made are tracked as GitHub issues (U1-U6).
   configurations on a second rotation.
 
 **Open empirical checks** (settled by measurement, not argument): time per run (D11);
-where census signal saturates (D2); the grid-check result (D10).
+where census signal saturates (D2). (D10's check is settled: see its result.)
 
 ## F. Loss weighting
 
