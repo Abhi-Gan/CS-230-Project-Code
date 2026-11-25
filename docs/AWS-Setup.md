@@ -132,8 +132,10 @@ Via the console, connect to an existing EC2 instance. Make sure to select an ins
    and close your laptop — the job (and the shutdown after it) keeps running
    either way. Only if you want to check progress: reattach with
    `tmux attach -t poc`.
-   > The same `<job> ; sudo shutdown -h now` pattern applies for real training
-   once it exists, whatever the actual training script turns out to be.
+   > The same `<job> ; sudo shutdown -h now` pattern applies for real training:
+   see [Running Training](../src/modeling/README.md#running-training-ec2) in
+   `src/modeling/` for `run_training.sh`, which trains the baselines and the
+   MLP and uploads `data/runs/` to S3 the same way.
 
 3. Confirm it actually stopped — the EC2 console should show "stopped" a
    minute or two after the job ends. Stopping halts compute billing; the EBS

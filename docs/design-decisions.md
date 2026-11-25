@@ -21,7 +21,7 @@ made are tracked as GitHub issues (U1-U6).
 |---|---|
 | D1 Prefix ladder | Train $m \in \{1,2,4,\ldots,128\}$, uniform $w_m$; probe every $m$ |
 | D2 Output width | $D = 128$ |
-| D3 Predict-then-compress | Include as a baseline |
+| D3 Predict-then-compress | Cut from scope (11/24): not in the milestone report's remaining-work plan; no code, no tracking issue |
 | D4 MIND reconstruction | Pre-registered ablation (stretch goal) |
 | D5 Input width | Sweep $\{64,\ldots,3072\}$ as a core experiment |
 | D6 Input selection | 1-SE rule within two families, on PUMA-grouped validation |
@@ -74,6 +74,8 @@ made are tracked as GitHub issues (U1-U6).
   under the current families), since prefixes beyond $V$ are unconstrained. Not
   raw-target PCA at 99% variance (inflated by sampling noise); not reduced-rank
   regression (linear rank only).
+- **Revised 11/24:** D3 is cut from scope (no predict-then-compress curve will exist),
+  so this revisit condition does not apply unless D3 is revived.
 
 ### D3. Predict-then-compress baseline
 
@@ -88,6 +90,10 @@ made are tracked as GitHub issues (U1-U6).
   principal components of the predictions (Rippel et al., 2014; reduced-rank regression
   is the linear case). Our contribution rests on the analyses (RQ1-3), not on Matryoshka
   beating this baseline.
+- **Revised 11/24, cut from scope:** not in the milestone report's "Remaining work"
+  plan (tune the MLP; the D12(b) target-weighting comparison; dims-to-90% vs. smoothness;
+  the coordinate-only baseline; one held-out-PUMA eval), and no code or GitHub issue
+  implements it. Treat as dropped for the final report unless revived with its own issue.
 
 ### D4. MIND-reconstruction term
 
@@ -203,6 +209,11 @@ made are tracked as GitHub issues (U1-U6).
   not claim the nested objective beats alternatives); out-of-fold held-out-PUMA results
   from PUMA-grouped CV (supplementary, slightly optimistic because also used for
   tuning).
+- **Revised 11/24:** the reduced-rank-regression and census-PCA baselines for criterion
+  (i), and the predict-then-compress baseline (D3), have no code and no tracking issue,
+  and are not in the milestone report's remaining-work plan. Criterion (i)-(iii) remain
+  open per issue #20 (optional); until that's resolved, treat these specific baselines
+  as out of scope for the final report rather than pending work.
 
 ## D. Representative points
 
