@@ -26,6 +26,7 @@ never be committed.)
 | `compare_inputs.py` | Compares two runs of the same model that differ only in their input cache (e.g. single vs multi-point MIND, D10's switch gate), paired over folds |
 | `compare_runs.py` | Compares a comparison run with the main-design run: paired jackknife over folds, D12's decision rule |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
+| `reliability_ceiling.py` | How much R^2 is left to win: each target's ceiling from the ACS standard errors (the R^2 of a model that knows every true value), on the scores' own folds, against any runs (D11 step 2d) |
 | `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py` |
 | `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
 
@@ -313,6 +314,26 @@ gamma 1 (D11); these are now `run_mlp.py`'s defaults. The input stage always sea
 D6's grid over the whole cache (3072), not up to the default width. To repeat the sweep
 from its original starting point, pass `--dropout 0.1 --weight-decay 1e-4 --width 3072`
 (a `--width` given here also sets the cache width the input stage searches).
+
+**How much is left to win (reliability ceiling, D11 step 2d).** ACS values are survey
+estimates; even a model that knew every tract's true value would miss their sampling
+noise. `reliability_ceiling.py` computes, per target, that model's pooled R^2 on the
+same validation folds, rows and SST as the runs (1 - sum of SE^2 / SST; SE / value for
+logged targets), and sets runs against it. CPU only, a minute or two; on EC2 (where the
+current split file and target analysis are):
+
+    cd src/modeling
+    python reliability_ceiling.py --split-file ../../data/processed/splits/splits.parquet \
+        --run ../../data/runs/<the w128 run> --run ../../data/runs/<the old-default w3072 run> \
+        --run ../../data/runs/<a ridge --cv split run> --run ../../data/runs/<a full-info run>
+    aws s3 cp ../../data/runs/ s3://cs-230-data/runs/ --recursive --exclude "*" \
+        --include "*-reliability-ceiling/*"
+
+Each run's SST must match the one recomputed here (same split, data and targets), or it
+stops. Output in `data/runs/<UTC>-reliability-ceiling/`: `report.txt` (mean ceiling +-
+SE, by family, each run's gap and share, the noisiest targets), `per_target.csv`,
+`summary.json` and `ceiling_vs_r2.svg`. It bounds sampling noise only: what MIND can't
+see lowers the reachable R^2 further.
 
 **Comparing variants** (the decision rule is fixed in D12):
 

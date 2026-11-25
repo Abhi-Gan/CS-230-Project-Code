@@ -216,6 +216,10 @@ Claude Code should automatically track AI usage for us to disclose here:
   plot labels, and recorded the result in D11 (w128, dropout 0.3, weight decay 1e-2).
 - (11/25) The team adopted the tuned settings; Claude made them `run_mlp.py`'s defaults and
   made the tuning sweep's input stage always search the whole MIND width.
+- (11/25) Claude proposed and built `reliability_ceiling.py` (D11 step 2d): each target's
+  R^2 ceiling from the ACS standard errors, on the scores' own folds and SST, set against
+  runs, with tests U17 (synthetic noise of known size) and E13 (hand computation, refusals).
+  The estimator and the reading rule are recorded in D11; not yet run on real data.
 
 ## 2026-11-25 — Claude Code (Sonnet 5), Abhi
 
