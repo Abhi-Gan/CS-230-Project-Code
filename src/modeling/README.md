@@ -279,7 +279,7 @@ input-width selection, not the curve's shape. To rerun the selection on existing
 
     python capacity_sweep.py ../../data/runs/<run> ../../data/runs/<run> ...
 
-**Tuning the other settings (D11).** With the architecture fixed (512,512, now the
+**Tuning the other settings (D11).** With the architecture fixed (512,512, the
 default), `run_tuning_sweep.py` tunes one setting at a time, each stage's winner fixed
 for the stages after it:
 
@@ -304,6 +304,12 @@ new runs, 1.5 h:
 `--values STAGE=v1,v2` change the plan; other arguments go to every `run_mlp.py` run.
 The result is `data/runs/<UTC>-tuning-sweep/`: one folder per stage (table, plot, report,
 `selected.json`) and `summary.txt` with the final `run_mlp.py` arguments.
+
+The 11/24 sweep selected lr 1e-3, dropout 0.3, weight decay 1e-2 and MIND width 128 at
+gamma 1 (D11); these are now `run_mlp.py`'s defaults. The input stage always searches
+D6's grid over the whole cache (3072), not up to the default width. To repeat the sweep
+from its original starting point, pass `--dropout 0.1 --weight-decay 1e-4 --width 3072`
+(a `--width` given here also sets the cache width the input stage searches).
 
 **Comparing variants** (the decision rule is fixed in D12):
 

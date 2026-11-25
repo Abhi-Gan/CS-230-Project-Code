@@ -280,6 +280,27 @@ made are tracked as GitHub issues (U1-U6).
      decay were added because training loss keeps falling while the early-stopping loss
      barely improves after the first epoch. Runs whose settings match an earlier run are
      reused, not retrained.
+     **Result (11/24/2026):** 18 new runs (plus 4 reused), D6 metric ± jackknife SE.
+     Learning rate: 3e-4 0.1350, **1e-3 0.1353**, 3e-3 0.1269. Dropout: 0 0.1346, 0.1 0.1353,
+     **0.3 0.1348**, 0.5 0.1292. Weight decay: 1e-5 0.1346, 1e-4 0.1348, 1e-3 0.1349,
+     **1e-2 0.1351**. The regularization stages are flat: everything but dropout 0.5 lies
+     within 1 SE, and the tuned regularization at full width scores the same as the old
+     default (−0.0002 ± 0.0007 paired). Input, truncation family: w64 0.1367, **w128
+     0.1387**, w256 0.1395, w512 0.1406 (best), w1024 0.1386, w2048 0.1372, w3072 0.1351;
+     penalty family: γ3 0.1365, γ10 0.1381, γ100 0.1378, γ1000 0.1370. D6's rule selects
+     **w128, γ 1** (the smallest width within 1 SE of the truncation best, which beats the
+     penalty winner γ10). Final settings: `--lr 1e-3 --dropout 0.3 --weight-decay 1e-2
+     --width 128 --gamma 1`, 497k parameters; R² at m = 128 0.1759 vs 0.1733 before
+     tuning. Paired differences against full width (same folds): w512 +0.0055 ± 0.0010,
+     w1024 +0.0034 ± 0.0002, w256 +0.0044 ± 0.0029, w128 +0.0036 ± 0.0040; w512 − w128
+     +0.0019 ± 0.0033. So truncating MIND clearly helps, at 512 and 1024 beyond doubt;
+     the rule's pick (w128) is within noise of w512 but its own gain over full width isn't
+     separable from noise. The rule was fixed in advance, as in D6, and selects w128.
+     Runs on S3 under `runs/`: `20261124-233055-tuning-sweep` (per-stage tables, plots,
+     `summary.txt`) and `20261124-233115` … `20261125-005104`.
+     Adopted 11/25 as `run_mlp.py`'s defaults: `--lr 1e-3 --dropout 0.3 --weight-decay
+     1e-2 --width 128 --gamma 1` (497k parameters). Every later MLP run (fixed-size
+     baselines, seeds, family holdout) uses them unless stated otherwise.
   3. Fixed-size (non-Matryoshka) baselines only at the selected input configuration and
      $m \in \{4, 16, 64, 128\}$.
   4. Seeds (3) only on final models; final runs on all 3 rotations for both D4 variants.

@@ -115,14 +115,15 @@ def main():
                    help="C4 split file (build_splits.py, with per-fold roles; see data.py)")
     p.add_argument("--folds", help="comma-separated folds to run (default all; a partial run "
                                    "can't do held-out-fold alpha selection and says so)")
-    p.add_argument("--width", type=int, default=3072, help="MIND input width (a nested width)")
+    p.add_argument("--width", type=int, default=128,
+                   help="MIND input width, a nested width (128: chosen by the tuning sweep, D11)")
     p.add_argument("--gamma", type=float, default=1.0, help="chunk penalty ratio (D7)")
     p.add_argument("--hidden", default="512,512",
                    help="hidden layer widths (512,512: chosen by the 1-SE capacity sweep, D11)")
     p.add_argument("--dim", type=int, default=128, help="embedding width D (D2)")
-    p.add_argument("--dropout", type=float, default=0.1)
+    p.add_argument("--dropout", type=float, default=0.3, help="(0.3: tuning sweep, D11)")
     p.add_argument("--lr", type=float, default=1e-3)
-    p.add_argument("--weight-decay", type=float, default=1e-4)
+    p.add_argument("--weight-decay", type=float, default=1e-2, help="(1e-2: tuning sweep, D11)")
     p.add_argument("--batch-size", type=int, default=512)
     p.add_argument("--max-epochs", type=int, default=100)
     p.add_argument("--patience", type=int, default=10)
