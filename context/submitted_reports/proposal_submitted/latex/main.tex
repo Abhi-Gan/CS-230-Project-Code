@@ -1,16 +1,8 @@
 \documentclass{article}
 
-% CS230 project milestone template, built on the official NeurIPS 2026 style file.
-% It uses the same setup as proposal_template/ and final_report_template/ so the
-% proposal, milestone, and final report share one look. Keep the [final] option: it
-% prints the author block and omits line numbers.
-% natbib is loaded by the style file; this makes citations numeric, e.g. [1, 2].
-% Remove the next line for author-year citations, e.g. (Vaswani et al., 2017).
+% CS230 project proposal template, built on the official NeurIPS 2026 style file.
 \PassOptionsToPackage{numbers,compress}{natbib}
 \usepackage[final]{neurips_2026}
-
-% to avoid loading the natbib package, add option nonatbib:
-%    \usepackage[final,nonatbib]{neurips_2026}
 
 \usepackage[utf8]{inputenc} % allow utf-8 input
 \usepackage[T1]{fontenc}    % use 8-bit T1 fonts
@@ -18,243 +10,165 @@
 \usepackage{url}            % simple URL typesetting
 \usepackage{booktabs}       % professional-quality tables
 \usepackage{amsfonts}       % blackboard math symbols
-\usepackage{amsmath}        % \lVert ... \rVert (the draft did not compile without it)
+\usepackage{amsmath}        % math environments
 \usepackage{nicefrac}       % compact symbols for 1/2, etc.
 \usepackage{microtype}      % microtypography
 \usepackage{xcolor}         % colors
 \usepackage{graphicx}       % figures
-\usepackage{float}          
-% Page limit for the milestone, used in the text below. Update it here only.
-\newcommand{\pagelimit}{3}
+\newcommand{\pagelimit}{2}
 
-% Submission: upload this PDF on Gradescope.
-
-% State the full title of your project. Keep the same title across the milestone and
-% the final report where possible.
 \title{Matryoshka Socioeconomic Embeddings: Adjustable-Size Neural 
   Representations of \\ U.S. Human Geography \\[0.4em]
-  \large (Geospatial Representation Learning Milestone)}
+  \large (Geospatial Representation Learning)}
 
-% List the full name and SUNet ID of every team member.
-% Use \And between authors to let LaTeX decide where to break the line, and
-% \AND to force a line break at that point.
+% TODO: fill in every team member's full name and SUNet ID.
 \author{%
   Abhinav Ganesh \\
   \texttt{abhigane@stanford.edu} \\
   \And
   Anthony Chen \\
   \texttt{antchen@stanford.edu} \\
-  %% examples of more authors
   \And
- Cathy Zhang \\
+  Cathy Zhang \\
   \texttt{ckzhang@stanford.edu} \\
-  %% \AND
-  %% Fourth Author \\
-  %% \texttt{email} \\
 }
 
 \begin{document}
 
 \maketitle
 
-\section{Introduction}
+\section{Problem Description}
 Pretrained location encoders such as SatCLIP~\cite{klemmer2025satclip},
 GeoCLIP~\cite{vivanco2023geoclip}, AlphaEarth~\cite{brown2025alphaearth}, and
-MIND~\cite{corley2026mind} map coordinates to embeddings of the physical environment.
-MIND makes embedding size adjustable through nested Matryoshka~\cite{kusupati2022matryoshka}
-prefixes, which supports efficient coarse-to-fine search and controlled granularity. Recent
-socioeconomic location embeddings (MoRA~\cite{wen2026mora}, S2Vec~\cite{choudhury2025s2vec})
-use fixed sizes. Socioeconomic mapping from Earth observation is well
-motivated~\cite{jean2016combining}, but no adjustable-size socioeconomic embedding exists.
+MIND~\cite{corley2026mind} map coordinates to embeddings of the physical environment. MIND makes embedding size adjustable through nested Matryoshka~\cite{kusupati2022matryoshka} prefixes, which has advantages for search efficiency and controlled granularity. Recent work on socioeconomic location embeddings (MoRA~\cite{wen2026mora}, 
+S2Vec~\cite{choudhury2025s2vec}) use fixed sizes. We propose to fill this gap with a socioeconomic
+counterpart of MIND: a coordinate-based encoder whose nested prefixes (32, 64, \ldots, 2048 dimensions)
+each summarize a location's socioeconomic profile.
 
-The input to our algorithm is each census tract's 2020 population-weighted center of population (the Census Bureau's Centers of Population), which we convert into its 3072-dimensional MIND embedding. For the 538 tracts without one, we use the Gazetteer's internal point instead. We then use a multi-layer perceptron trained with a Matryoshka loss to output a 128-dimensional socioeconomic embedding whose every prefix $z_{1:m}$ linearly predicts American Community Survey (ACS) variables. The main challenge is geographic generalization: a network trained on raw coordinates only interpolates, whereas patterns in MIND's input recur across state boundaries.
+% The input to our algorithm is a coordinate (latitude, longitude) in the contiguous U.S. A
+% coordinate network trained with a Matryoshka loss outputs a nested embedding from which linear
+% heads predict American Community Survey (ACS) variables. Following MIND's distillation
+% approach, it learns from two teachers: ACS tract statistics, available only in training
+% states, and MIND's embedding, available everywhere. 
 
-\paragraph{Changes since the proposal.}
-\begin{itemize}
-  \item \textbf{Embedding size: 2048 $\to$ 128.} A linear head from $z_{1:m}$ to the
-    $V = 389$ targets has rank at most $V$, so prefixes longer than $V$ are not
-    constrained by the loss. 128 stays below the number of training targets after
-    pruning (below) and above the likely predictable rank of the highly collinear ACS
-    variables.
-  \item \textbf{Prefix sizes: 64--2048 $\to$ $\{1, 2, 4, \ldots, 128\}$.} The
-    Matryoshka heads are trained at these sizes, and ridge probes are fit at every $m$
-    from 1 to 128, giving resolution at small $m$.
-  \item \textbf{Optimizer: Adam $\to$ AdamW.} An L2 penalty in the loss is distorted by
-    Adam's per-parameter normalization~\cite{loshchilov2019decoupled}; decoupled weight
-    decay avoids this.
-  \item \textbf{Data split: validation states $\to$ held-out PUMAs.} Instead of 1--2
-    validation states and a 90/10 split of the rest, we hold out 10\% of PUMAs, drop a
-    buffer of each held-out tract's $k = 8$ nearest tracts from training, and
-    cross-validate over five PUMA-grouped folds with the same buffer around each fold.
-  \item \textbf{Training targets: all $\to$ reliable.} We train on the targets whose
-    reliability (the share of their variance that is not survey noise) is at least 0.3,
-    dropping very rare categories too; training on all 389 is a pre-registered
-    comparison. Dropped targets are never scored.
-  \item \textbf{Headline variables: about 20 $\to$ 18} (6 per family), chosen by fixed
-    rules on training tracts.
-  \item \textbf{Held-out variable family: deferred.} Every family trains for now; the
-    family hold-out is planned as an additional result. 
-  \item \textbf{Baseline: linear probe $\to$ chunked-penalty ridge.} Following
-    MIND~\cite{corley2026mind}, we use ridge regression with a penalty that grows
-    across MIND's nested chunks ($\gamma \in \{1, 3, 10, 100, 1000\}$), plus ridge on
-    MIND's nested prefixes for an equal-size comparison.
-\end{itemize}
+The input to our algorithm is a coordinate (latitude, longitude); preprocessing converts it into a MIND embedding. We then train an embedding network with a Matryoshka loss to map MIND embeddings into a socioeconomic embedding representation that has adjustable granularity.
 
-
-\section{Dataset}
-Targets come from the ACS 2020--2024 5-year estimates for $\approx$83,800 tracts (83,763 all, 82,708 filtered)
-via the Census API~\cite{acs5} (a U.S.\ government work in the public domain). Variables form three families following the Census Bureau's ACS Data Profiles
-(demographics and social, economic, and housing). Counts become rates, heavy-tailed variables
-(income, rent) are log-transformed, targets are standardized on training tracts, and missing
-or special values are masked. Inputs are MIND embeddings from the released model (MIT license) at each tract's center.
-
-
-\subsection{Data Partitioning}
-
-\begin{figure}[b]
-    \centering
-    \includegraphics[width=0.7\linewidth]{puma_split_map.png}
-    \caption{Training, held-out, and buffer tracts ($k = 8$).}
-    \label{fig:split_map}
-\end{figure}
-
-\paragraph{Held-out PUMAs with a $k$-nearest-tract buffer.}
-We hold out 10\% of Public Use Microdata Areas (PUMAs; contiguous areas of at least
-100,000 people) for evaluation. For each held-out tract, we drop its $k$ nearest neighbors (by representative point,
-over all 83,763 tracts) from training as a buffer. The training
-tracts form five PUMA-grouped cross-validation folds; when a fold is validated, the other
-folds' tracts among the $k$ nearest of its tracts are not fit on, so tuning faces the same
-gap as the test. Figure~\ref{fig:split_map} shows the split for $k = 8$.
-
-\paragraph{Why not a random split.}
-Neighboring tracts have similar socioeconomic profiles and, since MIND is smooth in
-location, nearly identical inputs. In a random split, almost every evaluation tract has a
-near-duplicate in training, so scores measure interpolation, not generalization, and
-are overly optimistic~\cite{roberts2017crossvalidation, ploton2020spatial}.
-
-\paragraph{Why a $k$-nearest-tract buffer.}
-Tracts are drawn to hold roughly equal populations (about 4,000 people; 1,200 to 8,000),
-so their area shrinks as density grows. A fixed radius wide enough to stop rural leakage
-would remove dozens of tracts around each urban one, discarding most urban training data
-and skewing training toward rural tracts; one sized for cities would leave rural leakage.
-The $k$ nearest tracts adapt to density, approximating a buffer of about $4{,}000k$ people.
-
-\paragraph{Choosing $k$.} We fix $k$ before evaluation from a residual correlogram: the
-correlation, averaged over targets, between out-of-fold residuals of the chunked-penalty
-ridge baseline (5-fold CV over random tracts) at a tract and at its $j$-th nearest tract.
-We set $k$ to the last rank before the correlation falls below 0.1, so the closest a
-training tract can be to a held-out tract is the first rank below the cutoff. Our first
-run (per-table weights, all tracts) gave 0.102 at rank 8 so $k = 8$;
-the choice is robust to the ridge configuration but sensitive to the cutoff (0.2 gives
-$k = 3$, 0.05 gives $k = 16$).
-
-\section{Approach}
-
-\paragraph{Baseline.} Following MIND~\cite{corley2026mind}, our baseline is
-chunked-penalty ridge regression on the MIND embedding. Inputs are standardized, and MIND's nested chunk $j$ ($j = 0, \ldots, 6$) is scaled by $\gamma^{-j/2}$, which is
-equivalent to the penalty $\alpha \sum_j \gamma^j \lVert w_j \rVert^2$, with
-$\gamma \in \{1, 3, 10, 100, 1000\}$ and a separate $\alpha \in [10^{-4}, 10^{6}]$ for
-each target. Ridge on MIND's nested prefixes (64 to 3072 dimensions) gives the
-equal-size comparison for our embedding.
-
-% ai generated proposed arch for initial model:
-% % $$
-% % Input: e(x) ∈ R^3072  # pretrained MIND embedding for tract centroid
-
-% % LayerNorm(3072)
-% % Linear(3072, 2048)
-% % GELU
-% % Dropout(p=0.10)
-
-% % Residual block × 3:
-% %     LayerNorm(2048)
-% %     Linear(2048, 2048)
-% %     GELU
-% %     Dropout(p=0.10)
-% %     Linear(2048, 2048)
-% %     add residual connection
-
-% % LayerNorm(2048)
-% % Output: z(x) ∈ R^2048
-% % $$
-
-\paragraph{Model.} A multi-layer perceptron maps the MIND embedding at a tract's point to
-a 128-dimensional embedding $z$ (two GELU hidden layers of 1024 units, dropout 0.1).
-Following Matryoshka representation learning~\cite{kusupati2022matryoshka}, a linear head
-$W_m$ predicts every target from the prefix $z_{1:m}$ for
-$m \in \{1, 2, 4, \ldots, 128\}$, and the loss sums their errors:
-\[
-  \mathcal{L} = \sum_{m} \frac{\sum_{i,v} M_{iv}\, u_v \big((W_m z^{(i)}_{1:m})_v - y_{iv}\big)^2}
-                              {\sum_{i,v} M_{iv}\, u_v},
-\]
-where $M_{iv}$ marks observed targets (missing ones are never imputed), $u_v = 1$ for the
-reliable targets and 0 for the dropped ones, and targets are standardized on the training
-tracts. Inputs are standardized and MIND's nested chunk $j$ is scaled by $\gamma^{-j/2}$; we
-train with AdamW and stop early on whole PUMAs held out from the fit, with their own
-buffer.
-
-\paragraph{Evaluation.} For each of five PUMA-grouped folds, the model trained on the
-other four (outside the fold buffer) embeds every training tract; ridge probes on $z_{1:m}$, for every $m$ from 1 to
-128, are fit on the other folds and scored on the held-out fold, exactly as for the ridge
-baseline (pooled $R^2$, $\alpha$ per target chosen on the other folds). We also report the
-area under the $R^2$-vs-$\log m$ curve.
-
-\paragraph{Remaining work.}
-In order: (1) tune the Matryoshka MLP (learning rate, then MIND's input width and
-chunk penalty) on the cross-validation folds; (2) compare training on all targets and on
-reliability-weighted targets against the reliable-target design, by a rule fixed in
-advance; (3) relate each variable's dimensions needed to its spatial smoothness (Moran's
-I); (4) add a coordinate-only baseline (inverse-distance weighting) to measure what MIND
-adds beyond location; (5) evaluate once on the held-out PUMAs; if time allows, the
-held-out variable family.
-
-% \begin{figure}[h]
-%   \centering
-%   \includegraphics[width=0.6\linewidth]{training_curve.pdf}
-%   \caption{Training and validation loss per epoch for the baseline.}
-%   \label{fig:curve}
+% \begin{figure}
+%     \centering
+%     \includegraphics[width=0.5\linewidth]{assets/matryoshka-embedding.png}
+%     \caption{Matryoshka Embeddings: Each nested prefix of the full embedding can be treated as an independent embedding; with larger prefixes presenting a higher fidelity representation.}
+%     \label{fig:matryoshka-diagram}
 % \end{figure}
 
-\section{Partial Results}
+This model can be queried at any location, and
+small prefixes enable efficient coarse-to-fine similarity search. We ask: (1) which socioeconomic
+attributes are captured at which sizes; (2) whether census supervision beats general Earth
+embeddings at equal size; and (3) whether the embedding transfers to held-out variables and
+held-out states.
 
-\paragraph{Data.} The full pipeline runs end to end: ACS targets for all 83,763 tracts
-(82,708 after filtering, 389 targets), a cached 3072-dimensional MIND embedding for
-every filtered tract, and the held-out-PUMA split described above.
+\section{Challenges}
+% The main challenge is \textbf{geographic generalization}. MIND generalizes because its
+% teachers are defined at every coordinate; census targets are not, so a coordinates-to-census
+% network can only interpolate into unseen coordinates. We therefore distill MIND at every location,
+% including held-out states, and keep the census-only network as an ablation. Spatial
+% autocorrelation makes random splits leak, so headline results use state-level holdouts. Census
+% data is aggregated by tract, not by point; small-tract estimates carry large margins of error
+% (MOE); income and rent are heavy-tailed; and variables must be chosen by a pre-specified
+% procedure rather than by inspecting results.
 
-\begin{table}[h]
-  \centering
-  \caption{Mean pooled $R^2$ of chunked-penalty ridge on the full MIND embedding (3072
-    dimensions) over the reliable training targets, by cross-validation design (5 folds;
-    targets weighted equally).}
-  \label{tab:results}
-  \begin{tabular}{lcc}
-    \toprule
-    Folds & Fold buffer & Mean $R^2$ \\
-    \midrule
-    Random tracts             & No  & 0.2791 \\
-    PUMA-grouped              & No  & 0.1838 \\
-    PUMA-grouped (our design) & Yes & 0.1679 \\
-    \bottomrule
-  \end{tabular}
-\end{table}
+Socioeconomic data is measured differently across political boundaries, largely limiting fine-grained training data to a single political entity. We address this with U.S. Census data, which is uniformly measured across a geographically wide and socioeconomically heterogeneous region.
 
-Random-tract folds score 66\% higher than our design (0.279 vs.\ 0.168), so random
-splits would overstate geographic generalization. Grouping folds by PUMA accounts for
-86\% of the gap and the fold buffer for 14\%: a PUMA spans dozens of tracts, so only
-validation tracts near its border can have neighbors in other folds. The buffer also
-removes some of each fold's fitting tracts, so its 0.016 may partly reflect less training
-data rather than less leakage. Absolute $R^2$ is capped by survey noise: a target's $R^2$
-cannot exceed its reliability, and scored targets need a reliability of only 0.3.
+The main challenge is \textbf{geographic generalization}. A network trained directly on coordinate inputs only learns the training coordinate space; it would perform poorly on geographically distant held-out locations. We address this by preprocessing coordinate data into MIND embeddings which are then used as the input to the NN. This favors generalization, as satellite image patterns, physical geography, and other characteristics encoded in MIND embeddings recur across state boundaries. 
 
+We also consider training a coordinate network that learns from census data while distilling MIND. To generalize, the coordinate network would need to be trained across a representative geography, but this limits the capacity to have states entirely held out from training and evaluate generalization. We can explore this approach if time allows.
+
+\section{Dataset}
+Target variables come from the ACS 2020--2024 5-year estimates (the latest release) for
+$\approx$85,000 tracts, via the Census API~\cite{acs5}. Variables form three families: demographics and households, housing
+and built environment, and economic outcomes. We train on full distributions within families
+(e.g. every age bin), yielding $\approx$150--250 targets. We select $\approx$20 headline variables to report. Final lists are fixed during exploratory analysis, before
+training, by pre-specified criteria: topic coverage, tract-level reliability (relative MOE,
+missingness), non-redundancy (one variable per highly correlated group), and a spread of
+spatial autocorrelation. One whole family is held out, rotating so each family is held out
+once. MIND embeddings come from the released model (MIT license). About five states (one or
+two per region) form the test set and one or two more the validation set; remaining tracts are
+split 90/10 for training and in-distribution evaluation. 
+
+% OpenStreetMap features~\cite{osm} are
+% a stretch goal (a third teacher), noting thinner rural coverage.
+
+\section{Preprocessing}
+We preprocess the (latitude, longitude) location into a 3072-dimension MIND embedding which becomes the input to the neural network. If time allows, we can explore using lower-dimension MIND embeddings, trading accuracy for generalization. ACS target variables are also processed: Counts become rates; heavy-tailed variables (income, rent) are
+log-transformed; all targets are standardized; and missing or special values (e.g., $-888888888$) and are masked. 
+
+% For each tract we sample a fixed number $K$ of points inside its boundary, so small urban tracts
+% are not under-represented, and pair each point with its tract's targets and with MIND's
+% embedding there (also for held-out states). 
+
+% Standard errors are $\mathrm{SE} = \mathrm{MOE}/1.645$, propagated to rates with the Census approximation formulas.
+
+\section{Learning Method}
+% A coordinate network $f_\theta$ (multi-scale Fourier features~\cite{tancik2020fourier} and a
+% residual MLP) maps a location $x$ to $z = f_\theta(x) \in \mathbb{R}^{128}$. For each prefix
+% size $m \in \mathcal{M} = \{2, 4, \ldots, 128\}$, a linear head $W_m$ predicts the census targets
+% $y \in \mathbb{R}^{V}$ from $z_{1:m}$, and a small MLP decoder $D$ predicts MIND's embedding
+% $e(x)$ from the full $z$. We minimize
+% \[
+%   \mathcal{L} = \sum_{m \in \mathcal{M}} \frac{c_m}{\sum_{\Omega} w_{iv}}
+%   \sum_{(i,v) \in \Omega} w_{iv}\big( (W_m z_{1:m}^{(i)})_v - y^{(i)}_v \big)^2
+%   \;+\; \frac{\lambda}{N} \sum_{i=1}^{N} \big\| D(z^{(i)}) - e(x_i) \big\|^2,
+% \]
+% where $\Omega$ holds observed (point, variable) pairs in training states,
+% $w_{iv} = 1/(\mathrm{SE}_{iv}^2 + \tau)$ are inverse-variance weights with floor $\tau$,
+% $c_m = 1$, and the MIND term covers points in all states. $\lambda = 0$ gives the census-only
+% ablation; $\lambda$ is tuned on validation states. 
+
+We train a multi-layer perceptron $f_\theta: \mathbb{R}^{d} \to \mathbb{R}^{D}$ that maps the MIND embedding of a coordinate, $e(x) \in \mathbb{R}^{d}$ to a new socioeconomic embedding. Following Matryoshka Representation Learning~\cite{kusupati2022matryoshka}, we supervise
+nested output prefixes $z_{1:m}$ for $m \in \{64,128,\ldots,2048\}$ ($D=2048$): for each size
+$m$, a linear head $W_m$ predicts the ACS targets ($y$) directly from the first $m$
+entries of the output. We minimize
+\[
+  \mathcal{L}(\theta) = \sum_{m} w_m \, \big\| W_m\, f_\theta(e(x))_{1:m} - y \big\|_2^2,
+\]
+jointly over $\theta$ and $W_m$, where $w_m$ weights how much each prefix size's error counts toward the total loss. We train with Adam~\cite{kingma2015adam}. We reference public Matryoshka and MIND implementations.
+
+\textbf{Baselines:} MIND truncated to each size; SatCLIP, GeoCLIP, and MIND
+reduced to each size by PCA; PCA of the training-family census table (in-distribution and
+variable transfer only); reduced-rank regression~\cite{izenman1975reduced} from full MIND to the
+targets at rank $m$ (the linear analogue of our model); a linear probe on full MIND (the
+full-information reference); and the same network trained
+at each fixed size without the Matryoshka loss. Background
+reading:~\cite{kusupati2022matryoshka, corley2026mind, wen2026mora, choudhury2025s2vec,
+jean2016combining}.
+
+\section{Evaluation}
+We freeze the embeddings and fit ridge-regression probes on each
+prefix $z_{1:m}$. We report $R^2$ per headline variable (plus rank correlation and error in
+original units) on the held-out family, in-distribution tracts, and held-out states, with error
+bars over seeds and spatial-block bootstraps. The \textbf{primary metric} is mean $R^2$ on
+held-out-state tracts at the optimal value of $m$, and the area under the $R^2$-vs.-$m$ curve. 
+
+Quantitative 
+analyses include: $R^2$-vs.-$m$ curves; each variable's dims-to-90\% (smallest $m$ reaching 90\% of its
+maximum $R^2$) against its Moran's~I~\cite{moran1950notes} (spatial
+smoothness); and transfer $R^2$ against each held-out variable's highest correlation with any
+training variable. 
+
+Qualitative results include: maps of leading components and errors, and a
+coarse-to-fine retrieval demo. Beating MIND at equal size is a sanity check, since our model
+sees census targets. 
+
+\textbf{Success:} if our embedding (i) beats PCA and reduced-rank
+regression at equal size, (ii) loses little relative to fixed-size models, (iii) orders
+variables by required dimension in a way that survives the autocorrelation control, and (iv) has held-out state $R^2$ close to in-distribution $R^2$ (geographic generalization).
+
+%, and (iv) beats the census-only ablation on held-out states.
+
+\section{AI Disclosure}
+We used AI to understand the existing literature, gauge the robustness of the potential project, and to improve writing for this report.
 
 \section*{References}
-% Acceptable formats
-% include MLA, APA, and IEEE; any style is fine as long as it is consistent and each entry
-% has author(s), title, venue, publisher, and year.
-
-% The list below is generated by BibTeX from references.bib; run
-% "latexmk -pdf main.tex" (or pdflatex, bibtex, pdflatex, pdflatex).
-\renewcommand{\bibsection}{}   % the "References" heading is already typeset above
+\renewcommand{\bibsection}{}
 \medskip
 {\small
 \bibliographystyle{plainnat}
