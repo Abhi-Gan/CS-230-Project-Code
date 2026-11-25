@@ -10,7 +10,8 @@ poison the loss), that a target with loss weight 0 has no influence on the embed
 pruned variant), that the model learns a known signal, and run_mlp.py end to end on a
 small synthetic repo (dry run, full run, partial run, outputs that recompute, the inner
 set made of whole PUMAs, the training-target variants and their refusals,
-compare_runs.py on two real runs).
+compare_runs.py on two real runs), the full-information model (D3) and its scoring, and
+run_mlp.py --full-info plus ceiling_check.py end to end.
 
 Run from anywhere (about a minute): python src/modeling/test_mlp.py
 Exits 1 if any test fails. Never touches data/.
@@ -33,6 +34,7 @@ sys.path.insert(0, str(HERE))
 import mlp as M  # noqa: E402
 import ridge_cp as R  # noqa: E402
 import run_mlp as RM  # noqa: E402
+import ceiling_check as CC  # noqa: E402
 
 RESULTS, NAMES = [], []
 
@@ -184,6 +186,39 @@ def unit_tests():
        np.allclose(za, zb, atol=1e-6) and not np.allclose(za, zc, atol=1e-3),
        (np.abs(za - zb).max(), np.abs(za - zc).max()))
 
+    # U12-U14: the full-information model (D3), its predictions and their scoring
+    P = rng.standard_normal((6, 3)); Yh = rng.standard_normal((6, 3))
+    Yh[0, 0] = np.nan; Yh[:, 1] = 4.0; Yh[1:, 2] = np.nan
+    sse, sst, n = M.score_predictions(P, Yh)
+    o = np.isfinite(Yh[:, 0])
+    ok("U12 score_predictions: SSE and SST over the observed rows (SST around their own "
+       "mean), SST 0 for a constant target, NaN with < 2 observed rows",
+       np.isclose(sse[0], ((P[o, 0] - Yh[o, 0]) ** 2).sum())
+       and np.isclose(sst[0], ((Yh[o, 0] - Yh[o, 0].mean()) ** 2).sum())
+       and sst[1] == 0 and np.isnan(sse[2]) and np.isnan(sst[2]) and list(n) == [5, 6, 1])
+
+    fm = M.FullInfoMLP(n_targets=4, hidden=(16, 8), dropout=0.0)
+    h, outs = fm(np.zeros((2, 10), np.float32))
+    ok("U13 the full-information model has no bottleneck: one head on the last hidden layer "
+       "predicting every target",
+       len(outs) == 1 and tuple(fm.head.kernel.shape) == (8, 4) and h.shape == (2, 8)
+       and not hasattr(fm, "embed"))
+
+    f0 = f9 == 0
+    fit9, stop9 = fit_stop(rows[~f0], pumas9)
+    mdl, t_, _ = M.train_fold(X9, Y9, u, fit9, stop9, **dict(kw9, full_info=True))
+    Pv = M.predict(mdl, X9, rows[f0], t_)
+    xin = (X9[rows[f0], :64].astype(np.float32) - t_["mu_x"]) * t_["mult"]
+    raw = mdl(xin)[1][0].numpy()
+    sse9, sst9, _ = M.score_predictions(Pv, Y9[f0])
+    r2f = 1 - sse9 / sst9
+    ok(f"U14 the full-information MLP learns the known signal (validation fold 0: x4^2 "
+       f"{r2f[2]:.2f}, x0*x6 {r2f[4]:.2f}; ridge, all folds: {lin8[2]:.2f}, {lin8[4]:.2f}); "
+       "predict() maps "
+       "back to target units",
+       t_["full_info"] and r2f[2] > 0.5 and r2f[4] > 0.5
+       and np.allclose(Pv, raw * t_["sd_y"] + t_["mu_y"], atol=1e-4))
+
     ok("U10 d6_auc is the curve's average height over log2 m (hand computation)",
        np.isclose(RM.d6_auc([1, 2, 4, 8], [0.1, 0.2, 0.4, 0.4], (1, 2, 4, 8)),
                   ((0.1 + 0.2) / 2 + (0.2 + 0.4) / 2 + (0.4 + 0.4) / 2) / 3))
@@ -195,7 +230,7 @@ def runner_tests(tmp: Path):
     code = rp.root / "src" / "modeling"
     code.mkdir(parents=True)
     for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py",
-              "run_common.py", "target_variants.py", "compare_runs.py"):
+              "run_common.py", "target_variants.py", "compare_runs.py", "ceiling_check.py"):
         shutil.copy(HERE / f, code / f)
     # a headline subtotal that isn't a training target: scored, never trained on (D15)
     v = pd.read_csv(rp.acs / "variables.csv")
@@ -300,6 +335,60 @@ def runner_tests(tmp: Path):
        "the decision rule on the 4 kept training targets", rcc.returncode == 0
        and "DECISION (decision set" in rcc.stdout and "decision (4)" in rcc.stdout,
        rcc.stdout + rcc.stderr)
+
+    # E8-E9: --full-info and ceiling_check.py
+    rc, log = run("--full-info")
+    fa = sorted(runs.glob("*-mlpfull-split-w256g1-pruned-*/artifacts"))
+    good = rc == 0 and len(fa) == 1
+    if good:
+        sf = np.load(fa[0] / "scores.npz")
+        sl = R.select(sf["SSE"], sf["SST"])
+        sm = pd.read_csv(fa[0] / "summary.csv")
+        inf = json.loads((fa[0] / "run_info.json").read_text())
+        good = (sf["SSE"].shape[1:3] == (1, 1) and bool(sf["full_info"])
+                and np.isclose(sm["r2"][0], R.weighted_mean(sl["r2_heldout_fold"][0], sf["weights"]))
+                and list(sf["target_ids"]) == list(sc["target_ids"])
+                and np.array_equal(sf["folds"], sc["folds"]) and inf["model"] == "full_info"
+                and "Full-information MLP" in (fa[0] / "report.txt").read_text()
+                and len(list((fa[0].parent / "checkpoints").iterdir())) == 2 * len(inf["folds_run"]))
+    ok("E8 --full-info writes a run with the same targets and folds as the Matryoshka run; "
+       "summary recomputes from scores.npz", good, log)
+
+    def ridge(*extra):
+        r = subprocess.run([sys.executable, "run_ridge_baseline.py", "--split-file", str(split_path),
+                            "--widths", "256", "--gammas", "1", *map(str, extra)], cwd=code,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+    before = set(runs.glob("*-ridge-*"))
+    rr, rlog = ridge()
+    rdir = sorted(set(runs.glob("*-ridge-split-*")) - before)
+    rr2, rlog2 = ridge("--cv", "random")
+    rrand = sorted(set(runs.glob("*-ridge-random-*")) - before)
+
+    def check(*extra):
+        r = subprocess.run([sys.executable, str(code / "ceiling_check.py"), *map(str, extra)],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+    good = rr == 0 and len(rdir) == 1 and len(fa) == 1 and bool(arts)
+    if good:
+        rc, out = check("--ridge", rdir[0], "--full-info", fa[0].parent, "--matryoshka",
+                        arts[0].parent)
+        good = (rc == 0 and "Paired differences" in out and "full-info MLP - ridge" in out
+                and "Matryoshka probe (m = 8)" in out)
+        rcs, outs = check("--ridge", fa[0].parent, "--full-info", rdir[0])
+        rcr, outr = check("--ridge", rrand[0] if rrand else rdir[0], "--full-info", fa[0].parent)
+        good = good and rcs != 0 and "is a ridge run" in outs and rcr != 0 and "--cv split" in outr
+        out += outs + outr
+    else:
+        out = rlog + rlog2
+    ok("E9 ceiling_check.py compares ridge, full-info and Matryoshka on the same folds, and "
+       "refuses swapped run kinds and a ridge run on random folds", good, out)
+    if good:
+        K = sf["SSE"].shape[0]
+        a = (sl["heldout_sse"][:, 0], sl["heldout_sst"][:, 0])
+        d, se, *_ = CC.paired(a, a, np.where(sf["eval_only"], 0.0, sf["weights"]))
+        ok("E9b a run compared with itself: difference 0, paired SE 0", d == 0 and se == 0 and K > 1,
+           (d, se))
 
     rc, log = run("--width", "100")
     rc2, log2 = run("--dim", "12")
