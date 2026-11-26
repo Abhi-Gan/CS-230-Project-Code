@@ -116,6 +116,11 @@ def main(argv=None):
             sys.exit(f"run_tuning_sweep: run_mlp.py refused {extra}:\n{r.stdout}{r.stderr}")
         return canon(json.loads(r.stdout.strip().splitlines()[-1]))
 
+    kind = next((passthrough[i + 1] for i, a in enumerate(passthrough[:-1]) if a == "--input-kind"),
+                next((a.split("=", 1)[1] for a in passthrough if a.startswith("--input-kind=")), "mind"))
+    if "input" in stages and kind != "mind":
+        sys.exit(f"run_tuning_sweep: the input stage tunes MIND's width/gamma; with --input-kind "
+                 f"{kind} leave it out (--stages lr,dropout,weight_decay)")
     if "input" in stages and "input" not in values:
         # D6's grid over the whole cache, not up to run_mlp.py's default width (128 after
         # this sweep); a --width given here sets the cache width instead
