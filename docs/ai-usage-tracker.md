@@ -240,3 +240,17 @@ Claude Code should automatically track AI usage for us to disclose here:
   representation. Recorded as D8's result in `docs/design-decisions.md`. PR #56.
   No dedicated unit tests yet; reuses `ridge_cp.py`'s already-tested scoring functions
   rather than reimplementing them.
+
+## 2026-11-25 — Codex, Abhi
+
+- Adapted Huang et al.'s HGI architecture and loss into a shared encoder trained
+  across state and D.C. graphs. Implemented Overture-to-tract graph construction
+  with a configurable cross-border POI halo, sparse graph operations, batched
+  attention pooling, and precomputed hard-negative candidate IDs. Chose state
+  summaries for the global contrastive term and Overture basic categories for
+  POI inputs. Added checkpoint resume and export into the existing tract cache
+  format, then integrated HGI inputs with buffered-PUMA Matryoshka evaluation.
+- Ran a synthetic graph-to-Matryoshka smoke test on 480 tracts including a
+  checkpoint restart, and a CPU graph-build and embedding-export pilot on
+  205 D.C. tracts using real Overture and Census data. The existing MLP and
+  modeling suites passed (34/34 and 59/59). No EC2 or nationwide run completed.

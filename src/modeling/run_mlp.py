@@ -108,6 +108,10 @@ def d6_auc(widths, r2_by_width, ladder):
     return area / float(xs[-1] - xs[0])
 
 
+def unit_scale(width, gamma):
+    return np.ones(width)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -115,7 +119,9 @@ def main():
                    help="C4 split file (build_splits.py, with per-fold roles; see data.py)")
     p.add_argument("--folds", help="comma-separated folds to run (default all; a partial run "
                                    "can't do held-out-fold alpha selection and says so)")
-    p.add_argument("--width", type=int, default=3072, help="MIND input width (a nested width)")
+    p.add_argument("--input-kind", choices=["mind", "hgi"], default="mind")
+    p.add_argument("--width", type=int,
+                   help="MIND nested input width (default 3072); HGI uses its entire vector")
     p.add_argument("--gamma", type=float, default=1.0, help="chunk penalty ratio (D7)")
     p.add_argument("--hidden", default="512,512",
                    help="hidden layer widths (512,512: chosen by the 1-SE capacity sweep, D11)")
@@ -150,9 +156,23 @@ def main():
     C.add_target_args(p, default_variant="main")
     args = p.parse_args()
 
-    R.chunk_edges(args.width)  # a MIND nested width
     if args.gamma <= 0:
         sys.exit("--gamma must be positive")
+    scale_fn = R.chunk_scale
+    if args.input_kind == "hgi":
+        if args.width is not None or args.gamma != 1.0:
+            p.error("HGI uses its entire input vector and gamma 1")
+        with np.load(args.cache, allow_pickle=False) as cache:
+            manifest = json.loads(str(cache["manifest"])) if "manifest" in cache.files else {}
+        if manifest.get("kind") != "hgi":
+            p.error("--input-kind hgi expects the cache exported by train_hgi.py")
+        args.width = manifest["training"]["width"]
+        scale_fn = unit_scale
+    else:
+        args.width = args.width if args.width is not None else 3072
+        R.chunk_edges(args.width)
+    args.input_label = (f"HGI width {args.width}" if args.input_kind == "hgi"
+                        else f"MIND width {args.width}, gamma {args.gamma:g}")
     hidden = parse_list(args.hidden, int)
     import mlp as M  # imports TensorFlow (slow), so after argument checks
     import tensorflow as tf
@@ -160,7 +180,7 @@ def main():
     ladder = tuple(m for m in M.LADDER if m <= args.dim)
     if args.dim not in ladder:
         sys.exit(f"--dim must be a ladder width {M.LADDER}")
-    settings = dict(width=args.width, gamma=args.gamma, scale_fn=R.chunk_scale, hidden=hidden,
+    settings = dict(width=args.width, gamma=args.gamma, scale_fn=scale_fn, hidden=hidden,
                     dim=args.dim, ladder=ladder, dropout=args.dropout, lr=args.lr,
                     weight_decay=args.weight_decay, batch_size=args.batch_size,
                     max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
@@ -171,7 +191,10 @@ def main():
 
     ds = D.load_dataset(args.split_file, tracts_path=args.tracts, variables_path=args.variables,
                         cache_path=args.cache, exclude_families=args.exclude_family,
-                        weights=args.weights, allow_incomplete_build=args.allow_incomplete_build)
+                        weights=args.weights, allow_incomplete_build=args.allow_incomplete_build,
+                        cache_kind=args.input_kind)
+    if args.input_kind == "hgi" and ds.X.shape[1] != args.width:
+        p.error("HGI cache width differs from its training manifest")
     rows = ds.rows("train")
     if not (ds.tracts["role"].to_numpy()[rows] == "train").all():
         sys.exit("internal error: non-train tracts in the training pool; nothing was run")
@@ -196,7 +219,7 @@ def main():
     print(f"Targets: {tset['label']}")
     print(f"Training targets: {tset['variant']} (asked for {args.train_targets}); {n_loss} of "
           f"{len(u)} loaded targets with loss weight > 0; {len(cols)} scored")
-    print(f"Model: MIND width {args.width}, gamma {args.gamma:g} -> hidden {hidden} -> "
+    print(f"Model: {args.input_label} -> hidden {hidden} -> "
           + ("all targets (full-information, no bottleneck)" if args.full_info else
              f"embedding {args.dim}; heads at {list(ladder)}")
           + f"; AdamW lr {args.lr:g}, weight "
@@ -313,7 +336,7 @@ def main():
     lines = [f"Matryoshka MLP (mlp.py): {run_id}",
              f"Split: {args.split_file}; folds run: {run_folds}"
              + ("  [PARTIAL]" if partial else "") + "; PUMA-grouped folds with fold buffers (D14)",
-             f"Input: MIND width {args.width}, gamma {args.gamma:g}; hidden {hidden}; embedding "
+             f"Input: {args.input_label}; hidden {hidden}; embedding "
              f"{args.dim}; lr {args.lr:g}, weight decay {args.weight_decay:g}, batch "
              f"{args.batch_size}, dropout {args.dropout:g}, seed {args.seed}",
              f"Training targets: {tset['variant']} ({n_loss} targets with loss weight > 0)",
@@ -438,7 +461,7 @@ def run_full_info(args, ds, rows, folds, fs, run_folds, tset, settings, puma, hi
     lines = [f"Full-information MLP (mlp.FullInfoMLP, D3): {run_id}",
              f"Split: {args.split_file}; folds run: {run_folds}"
              + ("  [PARTIAL]" if partial else "") + "; PUMA-grouped folds with fold buffers (D14)",
-             f"Input: MIND width {args.width}, gamma {args.gamma:g}; hidden {hidden}; no "
+             f"Input: {args.input_label}; hidden {hidden}; no "
              f"bottleneck; lr {args.lr:g}, weight decay {args.weight_decay:g}, batch "
              f"{args.batch_size}, dropout {args.dropout:g}, seed {args.seed}",
              f"Training targets: {tset['variant']} ({int((u > 0).sum())} targets with "

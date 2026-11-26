@@ -321,13 +321,14 @@ def check_cache_reports(cache: Path) -> dict:
 def load_dataset(split_file: Path, tracts_path: Path = DEFAULT_TRACTS,
                  variables_path: Path = DEFAULT_VARIABLES, cache_path: Path = DEFAULT_CACHE,
                  exclude_families=(), weights: str = "uniform", eval_only_headline: bool = True,
-                 allow_incomplete_build: bool = False, hash_inputs: bool = True) -> Dataset:
+                 allow_incomplete_build: bool = False, hash_inputs: bool = True,
+                 cache_kind: str = "mind") -> Dataset:
     tracts_path, variables_path, cache_path = map(Path, (tracts_path, variables_path, cache_path))
     info = {"tracts": str(tracts_path), "variables": str(variables_path),
             "cache": str(cache_path), "weights": weights,
             "exclude_families": list(exclude_families)}
     info.update(check_build_info(tracts_path, allow_incomplete_build))
-    info["cache_reports"] = check_cache_reports(cache_path)
+    info["cache_reports"] = check_cache_reports(cache_path) if cache_kind == "mind" else {}
 
     targets = read_targets(variables_path, exclude_families, weights, eval_only_headline)
     available = set(pq.ParquetFile(tracts_path).schema.names)
@@ -352,14 +353,14 @@ def load_dataset(split_file: Path, tracts_path: Path = DEFAULT_TRACTS,
     tr["cv_fold"] = tr["cv_fold"].fillna(-1).astype(int)
     validate_split(tr, info["split"]["source"])
 
-    # MIND inputs, joined on GEOID (never by row position)
+    # Cached input features, joined on GEOID (never by row position).
     npz = np.load(cache_path, allow_pickle=False)
     cache_geoid = pd.Index(npz["geoid"].astype(str))
     if cache_geoid.has_duplicates:
         raise LoadError(f"GEOIDs repeat in {cache_path.name}; run check_mind_cache.py")
     pos = cache_geoid.get_indexer(tr["GEOID"])
     if (pos < 0).any():
-        raise LoadError(f"{int((pos < 0).sum())} filtered tracts have no MIND embedding "
+        raise LoadError(f"{int((pos < 0).sum())} filtered tracts have no {cache_kind.upper()} embedding "
                         f"(e.g. {tr.loc[pos < 0, 'GEOID'].iloc[0]}); rebuild the cache")
     if "lat" in npz.files and "lon" in npz.files:  # caches that record their points
         cached = np.column_stack([npz["lat"][pos], npz["lon"][pos]]).astype(float)
@@ -370,8 +371,7 @@ def load_dataset(split_file: Path, tracts_path: Path = DEFAULT_TRACTS,
                             "than when the MIND cache was built (stale cache); rebuild it")
     X = npz["embedding"][pos]
     if not np.isfinite(X).all():
-        raise LoadError("NaN/inf in the MIND embeddings of filtered tracts; run "
-                        "check_mind_cache.py")
+        raise LoadError(f"NaN/inf in the {cache_kind.upper()} embeddings of filtered tracts")
     info["cache_manifest"] = (json.loads(str(npz["manifest"])) if "manifest" in npz.files
                               else None)
     if hash_inputs:
