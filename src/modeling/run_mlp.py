@@ -146,7 +146,7 @@ def main():
                    help="C4 split file (build_splits.py, with per-fold roles; see data.py)")
     p.add_argument("--folds", help="comma-separated folds to run (default all; a partial run "
                                    "can't do held-out-fold alpha selection and says so)")
-    p.add_argument("--input-kind", choices=["mind", "hgi"], default="mind")
+    p.add_argument("--input-kind", choices=["mind", "hgi", "raw"], default="mind")
     p.add_argument("--width", type=int,
                    help="MIND nested input width (default 3072); HGI uses its entire vector")
     p.add_argument("--gamma", type=float, default=1.0, help="chunk penalty ratio (D7)")
@@ -195,10 +195,17 @@ def main():
             p.error("--input-kind hgi expects the cache exported by train_hgi.py")
         args.width = manifest["training"]["width"]
         scale_fn = unit_scale
+    elif args.input_kind == "raw":
+        if args.width is not None or args.gamma != 1.0:
+            p.error("--input-kind raw uses its entire input vector and gamma 1")
+        with np.load(args.cache, allow_pickle=False) as cache:
+            args.width = cache["embedding"].shape[1]
+        scale_fn = unit_scale
     else:
         args.width = args.width if args.width is not None else 3072
         R.chunk_edges(args.width)
     args.input_label = (f"HGI width {args.width}" if args.input_kind == "hgi"
+                        else f"raw {args.width}-d input" if args.input_kind == "raw"
                         else f"MIND width {args.width}, gamma {args.gamma:g}")
     hidden = parse_list(args.hidden, int)
     import mlp as M  # imports TensorFlow (slow), so after argument checks
