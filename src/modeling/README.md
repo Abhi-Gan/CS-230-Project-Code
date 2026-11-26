@@ -316,6 +316,76 @@ the kept training targets (the decision set) and the headline variables, and use
 paired jackknife over folds. A comparison replaces the main design only if it wins on
 the decision set by more than one paired SE and a second seed pair agrees.
 
+## HGI tract embeddings on EC2
+
+Run these commands from the repository root on EC2. Download the
+[raw HGI inputs](../../data/README.md#raw-inputs-for-hgi) and the
+[processed ACS data and splits](../../data/README.md#download-from-s3) first.
+Use the same project `.venv` for graph building, HGI training, and Matryoshka.
+On EC2, install both requirements files to get PyTorch for HGI and TensorFlow
+with GPU support for Matryoshka. Check that PyTorch can see the GPU before
+building the graphs.
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements.txt -r requirements-gpu.txt
+python -c 'import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'
+```
+
+From the repo root on EC2, launch the complete job in `tmux`:
+
+```bash
+tmux new -s hgi 'bash src/modeling/run_hgi_training.sh; sudo shutdown -h now'
+```
+
+The script builds or reuses the nationwide graphs, profiles three steps on
+California, trains HGI for 100 passes, then runs Matryoshka on the buffered
+PUMA folds. Each stage starts after the previous stage succeeds. The script
+uploads its log, any HGI checkpoint and embeddings, and the Matryoshka outputs
+to `s3://cs-230-data/runs/<job-id>/`, even when a training stage fails.
+Graph files stay on the instance for reuse.
+
+Keep the shutdown command **inside the quoted session command**. It runs
+after the script and its upload attempt finish, whether the job succeeds or
+fails.
+
+Detach with `Ctrl-b`, then `d`. The job keeps running if you disconnect from SSH.
+After reconnecting to EC2, return to the session with:
+
+```bash
+tmux attach -t hgi
+```
+
+To continue a job whose files are still on the instance, use its directory
+name from `data/runs/`:
+
+```bash
+tmux new -s hgi 'bash src/modeling/run_hgi_training.sh --resume JOB_ID; sudo shutdown -h now'
+```
+
+The graph builder can also take `--states 06` for a smaller preflight build. It uses
+shared-border tracts and a configurable Delaunay search halo (`--halo-km`, default 25)
+for cross-border context. The halo approximates the POI neighborhood in sparse areas.
+One graph worker is the default to limit peak CPU memory. Increase `--workers` if the
+instance has room for concurrent triangulations.
+
+The trainer makes one optimizer update per state or D.C. graph and saves a
+checkpoint after each complete pass. A resumed job continues from the last saved
+pass. The 100-pass budget is a starting point. The profile
+command measures step time and peak allocated GPU memory without writing a checkpoint.
+The default HGI input has 64 dimensions, as in the paper. The downstream model
+uses the entire HGI vector and still learns a 128-dimensional Matryoshka output.
+Use `compare_inputs.py --a <MIND run> --b <HGI run>` for paired scores at the
+shared prefix widths after both runs finish on the same buffered folds.
+
+The adaptation follows [Huang et al.](https://doi.org/10.1016/j.isprsjprs.2022.11.021)
+and the [HGI reference code](https://github.com/RightBank/HGI). It uses Overture basic
+categories, state summaries for the city-level loss, and one shared encoder across
+graphs. A tract without in-tract POIs can receive context from adjacent tracts. The
+checkpoint exports one vector per home tract using the same final encoder weights.
+Only POIs, boundaries, and tract identifiers are used to train HGI. The ACS labels
+enter through the existing buffered-fold Matryoshka runner.
+
 ## Not here yet
 
 - the dimensions-vs-smoothness analysis script (D16; Moran's I per target is already in
