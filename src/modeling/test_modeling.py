@@ -4,7 +4,8 @@ test_modeling.py -- offline tests for data.py, ridge_cp.py and run_ridge_baselin
 
 The central tests compare every per-fold R^2, SSE and SST from ridge_cp.cross_validate
 (computed from per-fold sums) against a direct solve on the actual rows, for every fold,
-configuration, alpha and target; pooled alpha selection and the jackknife are checked
+configuration, alpha and target, including the in-sample training-side scores
+(include_train, on by default); pooled alpha selection and the jackknife are checked
 against hand computation. The synthetic data has the awkward cases built in:
 float16 inputs with large means and small spreads, a constant input dimension,
 several missingness patterns, a target nearly absent from one fold, and a target
@@ -100,6 +101,40 @@ def direct_r2(X, Y, rows, folds, configs, alphas, edges, exclude=None):
     return out, sse_out, sst_out
 
 
+def direct_train(X, Y, rows, folds, configs, alphas, edges, exclude=None):
+    """The in-sample analog of direct_r2: each fold's ridge fit (same standardization,
+    same training rows) scored on those same training rows instead of the validation
+    rows -- what cross_validate's include_train should match."""
+    K = int(folds.max()) + 1
+    sse_out = np.full((K, len(configs), len(alphas), Y.shape[1]), np.nan)
+    sst_out = np.full((K, Y.shape[1]), np.nan)
+    for f in range(K):
+        keep = (folds != f) if exclude is None else ((folds != f) & ~exclude[f])
+        tr = rows[keep]
+        Xt = X[tr].astype(np.float64)
+        mu, sd = Xt.mean(axis=0), Xt.std(axis=0)
+        sd[sd == 0] = 1.0
+        for c, (w, g) in enumerate(configs):
+            s = scale_vector(w, g, edges)
+            Ztr = (X[tr, :w].astype(np.float64) - mu[:w]) / sd[:w] * s
+            for v in range(Y.shape[1]):
+                ot = ~np.isnan(Y[tr, v])
+                if ot.sum() < 2:
+                    continue
+                Zt, yt = Ztr[ot], Y[tr, v][ot]
+                zb, yb = Zt.mean(axis=0), yt.mean()
+                Zc, yc = Zt - zb, yt - yb
+                sst = (yc ** 2).sum()
+                constant = sst <= 1e-12 * (yt ** 2).sum()
+                sst_out[f, v] = 0.0 if constant else sst
+                ZtZ, Zty = Zc.T @ Zc, Zc.T @ yc
+                for k, a in enumerate(alphas):
+                    wv = np.linalg.solve(ZtZ + a * np.eye(w), Zty)
+                    pred = yb + Zc @ wv
+                    sse_out[f, c, k, v] = ((pred - yt) ** 2).sum()
+    return sse_out, sst_out
+
+
 def synthetic(n=900, d=256, V=10, seed=0):
     """Float16 inputs with uneven means and spreads plus one constant dimension; targets
     linear in the inputs plus noise, with missingness patterns and edge cases."""
@@ -172,6 +207,35 @@ def ridge_tests():
        f"{moved:.2f}); excluding a fold's own rows is refused",
        np.array_equal(np.isnan(cve["r2"]), np.isnan(refe)) and diffe < 1e-8 and moved > 1e-4
        and refused, diffe)
+    # R1d: include_train (default True) -- each fold's fit scored in-sample, on its own
+    # training rows, instead of held out; must match a direct solve too, with and
+    # without the fold buffer exclusions
+    cv_tr = R.cross_validate(X, Y, pool, folds, configs, log=lambda *_: None)
+    assert "sse_train" in cv_tr, "include_train defaults to False"
+    ref_sse_tr, ref_sst_tr = direct_train(X, Y, pool, folds, configs, R.ALPHAS, EDGES_256)
+    both_tr = np.isfinite(cv_tr["sse_train"]) & np.isfinite(ref_sse_tr)
+    rel_tr = float((np.abs(cv_tr["sse_train"][both_tr] - ref_sse_tr[both_tr])
+                    / np.maximum(ref_sse_tr[both_tr], 1e-12)).max())
+    sst_tr_ok = np.array_equal(np.isnan(cv_tr["sst_train"]), np.isnan(ref_sst_tr)) and \
+        np.allclose(cv_tr["sst_train"][np.isfinite(ref_sst_tr)],
+                    ref_sst_tr[np.isfinite(ref_sst_tr)], rtol=1e-9, atol=1e-9)
+    cve_tr = R.cross_validate(X, Y, pool, folds, configs, log=lambda *_: None, exclude=exclude)
+    ref_sse_tre, ref_sst_tre = direct_train(X, Y, pool, folds, configs, R.ALPHAS, EDGES_256,
+                                            exclude=exclude)
+    both_tre = np.isfinite(cve_tr["sse_train"]) & np.isfinite(ref_sse_tre)
+    rel_tre = float((np.abs(cve_tr["sse_train"][both_tre] - ref_sse_tre[both_tre])
+                     / np.maximum(ref_sse_tre[both_tre], 1e-12)).max())
+    no_train = R.cross_validate(X, Y, pool, folds, configs, log=lambda *_: None,
+                                include_train=False)
+    ok(f"R1d include_train (on by default) matches a direct in-sample solve "
+       f"(SSE relative difference {rel_tr:.1e}; with the fold buffer excluded, {rel_tre:.1e}); "
+       "include_train=False omits it",
+       np.array_equal(np.isnan(cv_tr["sse_train"]), np.isnan(ref_sse_tr)) and rel_tr < 1e-7
+       and sst_tr_ok
+       and np.array_equal(np.isnan(cve_tr["sse_train"]), np.isnan(ref_sse_tre)) and rel_tre < 1e-7
+       and "sse_train" not in no_train and "sst_train" not in no_train
+       and "n_train" not in no_train,
+       (rel_tr, rel_tre))
     ok("R2 edge cases come out NaN where they must: one validation row (target 8, fold 0); "
        "constant validation target (target 9, fold 2)",
        np.isnan(R2[0, :, :, 8]).all() and np.isnan(R2[2, :, :, 9]).all()
