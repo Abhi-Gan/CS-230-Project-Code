@@ -12,7 +12,7 @@ Usage:
     # fast iteration (needs a POI cache built with --limit matching the small tract file)
     python run_poi_baseline.py --split-file ../../data/processed-small/splits/splits.parquet \
         --tracts ../../data/processed-small/ACS/acs_tracts_filtered.parquet \
-        --cache ../../data/processed/poi_features_dryrun/poi_cache.npz --allow-incomplete-build
+        --cache ../../data/processed/poi_distance_features_dryrun/poi_cache.npz --allow-incomplete-build
 
 Only training-pool tracts (role "train") are used; held-out-PUMA and buffer tracts are
 never read into a fit or a score. The split file's PUMA-grouped CV folds with the fold
@@ -64,7 +64,7 @@ import ridge_cp as R  # noqa: E402
 import run_common as C  # noqa: E402
 from run_ridge_baseline import git_commit  # noqa: E402
 
-POI_CACHE = D.PROCESSED / "poi_features" / "poi_cache.npz"
+POI_CACHE = D.PROCESSED / "poi_distance_features" / "poi_cache.npz"
 
 
 def main():
@@ -79,7 +79,7 @@ def main():
     p.add_argument("--tracts", type=Path, default=D.DEFAULT_TRACTS)
     p.add_argument("--variables", type=Path, default=D.DEFAULT_VARIABLES)
     p.add_argument("--cache", type=Path, default=POI_CACHE,
-                   help="build_poi_cache.py's output (default: data/processed/poi_features/"
+                   help="build_poi_cache.py's output (default: data/processed/poi_distance_features/"
                         "poi_cache.npz)")
     p.add_argument("--allow-incomplete-build", action="store_true",
                    help="accept a SUBSET or missing BUILD_INFO.txt (fast-iteration runs)")
