@@ -316,6 +316,50 @@ the kept training targets (the decision set) and the headline variables, and use
 paired jackknife over folds. A comparison replaces the main design only if it wins on
 the decision set by more than one paired SE and a second seed pair agrees.
 
+## HGI tract embeddings on EC2
+
+Run these commands from the repository root. Stage the Overture point cache
+(`data/raw/overture_poi/places_conus.parquet`), the 2024 Census tract polygons
+(`data/raw/ref/cb_2024_us_tract_500k.zip`), and the usual ACS and split files on EC2.
+Graph building uses the project Python environment. HGI training uses CUDA-enabled
+[PyTorch](https://pytorch.org/get-started/locally/), which can live in a separate
+environment from the TensorFlow Matryoshka runner.
+
+```bash
+python src/modeling/build_hgi_graphs.py --out-dir data/processed/hgi_graphs
+python src/modeling/train_hgi.py --graphs data/processed/hgi_graphs \
+    --out-dir data/processed/hgi_embeddings --profile-state 06
+python src/modeling/train_hgi.py --graphs data/processed/hgi_graphs \
+    --out-dir data/processed/hgi_embeddings --epochs 100
+python src/modeling/run_mlp.py --input-kind hgi \
+    --cache data/processed/hgi_embeddings/hgi_cache.npz \
+    --split-file data/processed/splits/splits.parquet \
+    --hidden 512,512 --dropout 0.3 --weight-decay 0.01 --lr 0.001
+```
+
+The graph builder can also take `--states 06` for a smaller preflight build. It uses
+shared-border tracts and a configurable Delaunay search halo (`--halo-km`, default 25)
+for cross-border context. The halo approximates the POI neighborhood in sparse areas.
+One graph worker is the default to limit peak CPU memory. Increase `--workers` if the
+instance has room for concurrent triangulations.
+
+The trainer makes one optimizer update per state or D.C. graph and saves an atomic
+checkpoint after each complete pass. Repeat the training command with `--resume` to
+continue from that checkpoint. The 100-pass budget is a starting point. The profile
+command measures step time and peak allocated GPU memory without writing a checkpoint.
+The default HGI input has 64 dimensions, as in the paper. The downstream model
+uses the entire HGI vector and still learns a 128-dimensional Matryoshka output.
+Use `compare_inputs.py --a <MIND run> --b <HGI run>` for paired scores at the
+shared prefix widths after both runs finish on the same buffered folds.
+
+The adaptation follows [Huang et al.](https://doi.org/10.1016/j.isprsjprs.2022.11.021)
+and the [HGI reference code](https://github.com/RightBank/HGI). It uses Overture basic
+categories, state summaries for the city-level loss, and one shared encoder across
+graphs. A tract without in-tract POIs can receive context from adjacent tracts. The
+checkpoint exports one vector per home tract using the same final encoder weights.
+Only POIs, boundaries, and tract identifiers are used to train HGI. The ACS labels
+enter through the existing buffered-fold Matryoshka runner.
+
 ## Not here yet
 
 - the dimensions-vs-smoothness analysis script (D16; Moran's I per target is already in
