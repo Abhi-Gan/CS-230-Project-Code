@@ -12,35 +12,55 @@ GRAPHS="data/processed/hgi_graphs"
 TRACTS="data/processed/ACS/acs_tracts_filtered.parquet"
 SPLIT="data/processed/splits/splits.parquet"
 RUNS="data/runs"
-WIDTH=64  # train_hgi.py's own default; a different width can never resume a checkpoint
-          # (the saved weights are shaped for the old width), so --width always starts a new job
+# train_hgi.py's own defaults. A different --width can never resume a checkpoint (the
+# saved weights are shaped for the old width); --pool-chunk is a pure memory/performance
+# knob that doesn't change the model, but train_hgi.py still records it in the checkpoint
+# config, so resuming with a different value is also refused there, not just here.
+WIDTH=64
+POOL_CHUNK=131072
+resume_id=""
 
-if [[ $# == 0 ]]; then
-    mkdir -p "$RUNS" || exit 1
-    timestamp="$(date -u +%Y%m%d-%H%M%S)" || exit 1
-    job_dir="$(mktemp -d "$RUNS/$timestamp-hgi-XXXXXX")" || exit 1
-elif [[ $# == 2 && $1 == --resume && $2 =~ ^[0-9]{8}-[0-9]{6}-hgi-[[:alnum:]]{6}$ ]]; then
-    job_dir="$RUNS/$2"
+usage() {
+    echo "Usage: bash src/modeling/run_hgi_training.sh [--resume JOB_ID] [--width N] [--pool-chunk N]" >&2
+    exit 2
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --resume)
+            [[ $# -ge 2 ]] || usage
+            resume_id="$2"; shift 2 ;;
+        --width)
+            [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || usage
+            WIDTH="$2"; shift 2 ;;
+        --pool-chunk)
+            [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || usage
+            POOL_CHUNK="$2"; shift 2 ;;
+        *)
+            usage ;;
+    esac
+done
+
+if [[ -n "$resume_id" ]]; then
+    [[ $resume_id =~ ^[0-9]{8}-[0-9]{6}-hgi-[[:alnum:]]{6}$ ]] || usage
+    job_dir="$RUNS/$resume_id"
     if [[ ! -d "$job_dir" ]]; then
         echo "Job directory not found: $job_dir" >&2
         exit 1
     fi
-elif [[ $# == 2 && $1 == --width && $2 =~ ^[0-9]+$ ]]; then
-    WIDTH="$2"
+else
     mkdir -p "$RUNS" || exit 1
     timestamp="$(date -u +%Y%m%d-%H%M%S)" || exit 1
     job_dir="$(mktemp -d "$RUNS/$timestamp-hgi-XXXXXX")" || exit 1
-else
-    echo "Usage: bash src/modeling/run_hgi_training.sh [--resume JOB_ID | --width N]" >&2
-    exit 2
 fi
 
 embeddings="$job_dir/embeddings"
 s3_uri="s3://cs-230-data/runs/${job_dir##*/}/"
 
 run_job() {
-    local train_args=(--graphs "$GRAPHS" --out-dir "$embeddings" --epochs 100 --width "$WIDTH")
-    echo "HGI job directory: $job_dir (width $WIDTH)"
+    local train_args=(--graphs "$GRAPHS" --out-dir "$embeddings" --epochs 100
+                      --width "$WIDTH" --pool-chunk "$POOL_CHUNK")
+    echo "HGI job directory: $job_dir (width $WIDTH, pool-chunk $POOL_CHUNK)"
     "$PYTHON" -c 'import torch; assert torch.cuda.is_available(), "PyTorch cannot see a CUDA GPU"; print(torch.cuda.get_device_name(0))' || return
 
     if [[ -f "$GRAPHS/manifest.json" ]]; then
@@ -64,7 +84,7 @@ PY
         "$PYTHON" src/modeling/build_hgi_graphs.py --out-dir "$GRAPHS" || return
     fi
     "$PYTHON" src/modeling/train_hgi.py --graphs "$GRAPHS" --width "$WIDTH" \
-        --out-dir "$embeddings" --profile-state 06 || return
+        --pool-chunk "$POOL_CHUNK" --out-dir "$embeddings" --profile-state 06 || return
 
     if [[ -f "$embeddings/hgi_checkpoint.pt" ]]; then
         train_args+=(--resume)

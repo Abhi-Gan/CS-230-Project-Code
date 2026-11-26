@@ -18,8 +18,24 @@ from torch.utils.checkpoint import checkpoint
 HARD_NEGATIVE_PROBABILITY = 0.25
 
 
+def chunk_bounds(sorted_groups, target_size):
+    """Cut points splitting sorted_groups (already sorted, so each group's entries are
+    contiguous) into chunks of about target_size entries, never splitting one group's
+    entries across two chunks. A single group bigger than target_size still gets its own
+    (oversized) chunk -- unavoidable without splitting it, same tradeoff as pair_batch."""
+    if len(sorted_groups) == 0:
+        return [0]
+    group_starts = np.r_[0, np.flatnonzero(np.diff(sorted_groups)) + 1, len(sorted_groups)]
+    cuts = [0]
+    for start in group_starts[1:-1]:
+        if start - cuts[-1] >= target_size:
+            cuts.append(int(start))
+    cuts.append(len(sorted_groups))
+    return cuts
+
+
 class StateGraph:
-    def __init__(self, path, device):
+    def __init__(self, path, device, pool_chunk=131_072):
         with np.load(path, allow_pickle=False) as graph:
             region = graph["region"]
             home = graph["geoid"]
@@ -36,6 +52,11 @@ class StateGraph:
             self.tract_adj = self.adjacency(graph, "tract", self.n_tracts, device)
         self.pool_nodes = torch.as_tensor(pooled, device=device, dtype=torch.long)
         self.pool_regions = torch.as_tensor(region[pooled], device=device, dtype=torch.long)
+        # Chunks of whole tracts' pooled POIs (never split one tract across two chunks),
+        # so HGI.pool() can process a state in bounded-memory pieces with an identical
+        # result to doing it all at once -- each tract's attention softmax is fully
+        # resolved within the one chunk that holds all of its POIs.
+        self.pool_chunks = chunk_bounds(region[pooled], pool_chunk)
         self.starts = np.r_[0, self.counts.cumsum()]
         self.by_region = pooled[:self.starts[-1]]
         self.core_nodes = self.pool_nodes[:self.starts[-1]]
@@ -96,28 +117,37 @@ class HGI(nn.Module):
         self.heads = heads
         self.width = width
 
-    def pool(self, poi, graph):
-        """One learned query per head, with a separate softmax for each tract."""
-        poi = poi[graph.pool_nodes]
-        groups = graph.pool_regions
+    def pool(self, poi_all, graph):
+        """One learned query per head, with a separate softmax for each tract. Processed
+        in graph.pool_chunks pieces (whole tracts each, never split) to bound peak
+        memory: summing each tract's raw weighted values over its one containing chunk,
+        then dividing the total by the total weight at the end, is exactly the same
+        computation as normalizing per-POI weights before summing in a single pass --
+        division distributes over a sum by a shared constant, so this is identical
+        arithmetic, not an approximation."""
         head_width = self.width // self.heads
         query = self.query_map(self.query).view(self.heads, head_width)
-        keys = self.keys(poi).view(-1, self.heads, head_width)
-        scores = (keys * query).sum(dim=-1) / self.width ** 0.5
-        index = groups[:, None].expand_as(scores)
-        maxima = scores.new_full((graph.n_tracts, self.heads), -torch.inf)
-        maxima.scatter_reduce_(0, index, scores.detach(), reduce="amax")
-        weight = (scores - maxima[groups]).exp()
-        total = scores.new_zeros((graph.n_tracts, self.heads))
-        total.scatter_add_(0, index, weight)
-        weight = weight / total[groups]
-        values = self.values(poi).view(-1, self.heads, head_width)
-        pooled = values.new_zeros((graph.n_tracts, self.heads, head_width))
-        pooled.index_add_(0, groups, values * weight[..., None])
+        total = query.new_zeros((graph.n_tracts, self.heads))
+        pooled = query.new_zeros((graph.n_tracts, self.heads, head_width))
+        for lo, hi in zip(graph.pool_chunks[:-1], graph.pool_chunks[1:]):
+            nodes = graph.pool_nodes[lo:hi]
+            groups = graph.pool_regions[lo:hi]
+            poi = poi_all[nodes]
+            keys = self.keys(poi).view(-1, self.heads, head_width)
+            scores = (keys * query).sum(dim=-1) / self.width ** 0.5
+            index = groups[:, None].expand_as(scores)
+            maxima = scores.new_full((graph.n_tracts, self.heads), -torch.inf)
+            maxima.scatter_reduce_(0, index, scores.detach(), reduce="amax")
+            weight = (scores - maxima[groups]).exp()
+            total.scatter_add_(0, index, weight)
+            values = self.values(poi).view(-1, self.heads, head_width)
+            pooled.index_add_(0, groups, values * weight[..., None])
+        has_poi = total.sum(dim=1, keepdim=True) > 0
+        pooled = pooled / torch.where(total > 0, total, total.new_ones(())).unsqueeze(-1)
         pooled = pooled.reshape(graph.n_tracts, self.width) + query.flatten()
         pooled = pooled + F.relu(self.pool_output(pooled))
         # With no in-tract POI, the tract convolution can still supply context.
-        return pooled * (total.sum(dim=1, keepdim=True) > 0)
+        return pooled * has_poi
 
     def encode(self, graph, categories):
         poi = self.poi_activation(graph.poi_adj @ self.category_map(categories) + self.poi_bias)
@@ -164,14 +194,14 @@ def atomic_save(path, data, save):
     temporary.replace(path)
 
 
-def export(model, states, graph_dir, device, tracts_path, manifest, out_dir):
+def export(model, states, graph_dir, device, tracts_path, manifest, out_dir, pool_chunk):
     tracts = pd.read_parquet(tracts_path, columns=["GEOID", "lat", "lon"])
     tracts["GEOID"] = tracts.GEOID.astype(str).str.zfill(11)
     blocks = []
     model.eval()
     with torch.inference_mode():
         for state in states:
-            graph = StateGraph(graph_dir / f"{state}.npz", device)
+            graph = StateGraph(graph_dir / f"{state}.npz", device, pool_chunk)
             _, vectors = model.encode(graph, graph.category)
             blocks.append(pd.DataFrame(vectors.cpu().numpy(), index=graph.geoid))
             del graph
@@ -204,13 +234,17 @@ def main():
     parser.add_argument("--lr", type=float, default=0.006)
     parser.add_argument("--warmup-steps", type=int, default=40)
     parser.add_argument("--pair-batch", type=int, default=131_072)
+    parser.add_argument("--pool-chunk", type=int, default=131_072,
+                        help="POIs per attention-pooling chunk, whole tracts at a time; "
+                             "lower this if pool() runs out of GPU memory on a dense state")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--profile-state", help="Time a few steps on one state without saving")
     parser.add_argument("--profile-steps", type=int, default=3)
     args = parser.parse_args()
-    if (min(args.epochs, args.width, args.heads, args.pair_batch, args.profile_steps) < 1
+    if (min(args.epochs, args.width, args.heads, args.pair_batch, args.pool_chunk,
+            args.profile_steps) < 1
             or args.width % args.heads or not 0 <= args.alpha <= 1
             or args.lr <= 0 or args.warmup_steps < 0 or args.seed < 0):
         parser.error("Invalid training settings: width must be a positive multiple of heads")
@@ -219,7 +253,8 @@ def main():
     graphs = json.loads(manifest_bytes)
     states = graphs["states"]
     config = dict(width=args.width, heads=args.heads, alpha=args.alpha, lr=args.lr,
-                  warmup_steps=args.warmup_steps, pair_batch=args.pair_batch, seed=args.seed,
+                  warmup_steps=args.warmup_steps, pair_batch=args.pair_batch,
+                  pool_chunk=args.pool_chunk, seed=args.seed,
                   graphs_sha256=hashlib.sha256(manifest_bytes).hexdigest())
     torch.manual_seed(args.seed)
     device = torch.device(args.device)
@@ -240,7 +275,7 @@ def main():
         state = args.profile_state.zfill(2)
         if state not in states:
             parser.error("--profile-state is absent from the graph build")
-        graph = StateGraph(args.graphs / f"{state}.npz", device)
+        graph = StateGraph(args.graphs / f"{state}.npz", device, args.pool_chunk)
         rng = np.random.default_rng(args.seed)
         for i in range(args.profile_steps):
             started = time.perf_counter()
@@ -270,7 +305,7 @@ def main():
         rng = np.random.default_rng(args.seed + epoch)
         for i, state in enumerate(rng.permutation(states), 1):
             started = time.perf_counter()
-            graph = StateGraph(args.graphs / f"{state}.npz", device)
+            graph = StateGraph(args.graphs / f"{state}.npz", device, args.pool_chunk)
             loss = step(graph, rng, epoch * len(states) + i)
             print(f"Epoch {epoch + 1}, state {state}: loss {loss:.5f}, "
                   f"{time.perf_counter() - started:.1f}s", flush=True)
@@ -282,7 +317,7 @@ def main():
     provenance = dict(kind="hgi", graph_manifest=graphs, training=config, epochs=args.epochs,
                       checkpoint_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     export(model, states, args.graphs, device, args.tracts or Path(graphs["tracts"]),
-           provenance, args.out_dir)
+           provenance, args.out_dir, args.pool_chunk)
 
 
 if __name__ == "__main__":
