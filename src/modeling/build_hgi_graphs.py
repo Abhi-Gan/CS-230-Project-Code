@@ -16,6 +16,13 @@ import shapely
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# Huang et al. (2023), §3.3, Eq. (2). Apply the cross-tract factor before rescaling.
+POI_DISTANCE_EXPONENT = 1.5
+CROSS_TRACT_EDGE_FACTOR = 0.4
+
+# Huang et al. (2023), §3.7. Both cosine-similarity bounds are exclusive.
+HARD_NEGATIVE_SIMILARITY_RANGE = (0.6, 0.8)
+
 
 def normalized_graph(edges, weights, size):
     """GCN adjacency with self loops and symmetric degree normalization."""
@@ -53,9 +60,9 @@ def poi_edges(xy, regions):
                             np.column_stack([duplicates, representatives[duplicates]])])
     distance = np.linalg.norm(xy[edges[:, 0]] - xy[edges[:, 1]], axis=1)
     span = np.linalg.norm(np.ptp(xy, axis=0))
-    weights = np.log1p(span ** 1.5) - np.log1p(distance ** 1.5)
+    weights = np.log1p(span ** POI_DISTANCE_EXPONENT) - np.log1p(distance ** POI_DISTANCE_EXPONENT)
     same = (regions[edges[:, 0]] == regions[edges[:, 1]]) & (regions[edges[:, 0]] >= 0)
-    weights *= np.where(same, 1.0, 0.4)
+    weights *= np.where(same, 1.0, CROSS_TRACT_EDGE_FACTOR)
     if len(weights):
         low, high = weights.min(), weights.max()
         weights = (weights - low) / (high - low) if high > low else np.ones_like(weights)
@@ -69,10 +76,11 @@ def hard_negatives(region, category, n_home, n_categories):
     np.add.at(counts, (region[local], category[local]), 1)
     norms = np.linalg.norm(counts, axis=1, keepdims=True)
     profiles = counts / np.maximum(norms, 1)
+    low, high = HARD_NEGATIVE_SIMILARITY_RANGE
     pools, sizes = [], []
     for start in range(0, n_home, 256):
         scores = profiles[start:start + 256] @ profiles.T
-        row, col = np.where((scores > 0.6) & (scores < 0.8))
+        row, col = np.where((scores > low) & (scores < high))
         pools.append(col.astype(np.int32))
         sizes.extend(np.bincount(row, minlength=len(scores)))
     return np.r_[0, np.cumsum(sizes, dtype=np.int64)], np.concatenate(pools)
