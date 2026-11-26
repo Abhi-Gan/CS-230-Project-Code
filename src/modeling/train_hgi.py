@@ -14,6 +14,10 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 
+# Huang et al. (2023), §4.2. Try a hard negative when the tract has candidates.
+HARD_NEGATIVE_PROBABILITY = 0.25
+
+
 class StateGraph:
     def __init__(self, path, device):
         with np.load(path, allow_pickle=False) as graph:
@@ -58,7 +62,7 @@ class StateGraph:
         negative = self.active[draws]
         lo = self.candidate_starts[self.active]
         hi = self.candidate_starts[self.active + 1]
-        hard = (rng.random(n_active) < 0.25) & (hi > lo)
+        hard = (rng.random(n_active) < HARD_NEGATIVE_PROBABILITY) & (hi > lo)
         negative[hard] = self.candidates[rng.integers(lo[hard], hi[hard])]
         sizes = self.counts[negative]
         offsets = np.arange(sizes.sum()) - np.repeat(sizes.cumsum() - sizes, sizes)
