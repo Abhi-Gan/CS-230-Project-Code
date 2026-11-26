@@ -12,6 +12,8 @@ GRAPHS="data/processed/hgi_graphs"
 TRACTS="data/processed/ACS/acs_tracts_filtered.parquet"
 SPLIT="data/processed/splits/splits.parquet"
 RUNS="data/runs"
+WIDTH=64  # train_hgi.py's own default; a different width can never resume a checkpoint
+          # (the saved weights are shaped for the old width), so --width always starts a new job
 
 if [[ $# == 0 ]]; then
     mkdir -p "$RUNS" || exit 1
@@ -23,8 +25,13 @@ elif [[ $# == 2 && $1 == --resume && $2 =~ ^[0-9]{8}-[0-9]{6}-hgi-[[:alnum:]]{6}
         echo "Job directory not found: $job_dir" >&2
         exit 1
     fi
+elif [[ $# == 2 && $1 == --width && $2 =~ ^[0-9]+$ ]]; then
+    WIDTH="$2"
+    mkdir -p "$RUNS" || exit 1
+    timestamp="$(date -u +%Y%m%d-%H%M%S)" || exit 1
+    job_dir="$(mktemp -d "$RUNS/$timestamp-hgi-XXXXXX")" || exit 1
 else
-    echo "Usage: bash src/modeling/run_hgi_training.sh [--resume JOB_ID]" >&2
+    echo "Usage: bash src/modeling/run_hgi_training.sh [--resume JOB_ID | --width N]" >&2
     exit 2
 fi
 
@@ -32,8 +39,8 @@ embeddings="$job_dir/embeddings"
 s3_uri="s3://cs-230-data/runs/${job_dir##*/}/"
 
 run_job() {
-    local train_args=(--graphs "$GRAPHS" --out-dir "$embeddings" --epochs 100)
-    echo "HGI job directory: $job_dir"
+    local train_args=(--graphs "$GRAPHS" --out-dir "$embeddings" --epochs 100 --width "$WIDTH")
+    echo "HGI job directory: $job_dir (width $WIDTH)"
     "$PYTHON" -c 'import torch; assert torch.cuda.is_available(), "PyTorch cannot see a CUDA GPU"; print(torch.cuda.get_device_name(0))' || return
 
     if [[ -f "$GRAPHS/manifest.json" ]]; then
@@ -56,7 +63,7 @@ PY
         echo "Building nationwide HGI graphs"
         "$PYTHON" src/modeling/build_hgi_graphs.py --out-dir "$GRAPHS" || return
     fi
-    "$PYTHON" src/modeling/train_hgi.py --graphs "$GRAPHS" \
+    "$PYTHON" src/modeling/train_hgi.py --graphs "$GRAPHS" --width "$WIDTH" \
         --out-dir "$embeddings" --profile-state 06 || return
 
     if [[ -f "$embeddings/hgi_checkpoint.pt" ]]; then
