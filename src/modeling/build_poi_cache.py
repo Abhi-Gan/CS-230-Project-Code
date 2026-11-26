@@ -21,7 +21,7 @@ src/notebooks/poi_distance_pilot.ipynb for the small-bbox pilot this generalizes
 SF/rural-Nebraska category counts matched this script's CONUS pull almost exactly).
 
 Usage:
-    # quick test: first N tracts only, written to poi_features_dryrun/
+    # quick test: first N tracts only, written to poi_distance_features_dryrun/
     python build_poi_cache.py --limit 2000
 
     # full build (one national pull, cached locally; then every filtered tract)
@@ -39,7 +39,7 @@ distribution lets you judge the cut). Each kept category's distance is computed 
 tract's 3 nearest POIs of that category nationally (--k); log1p'd (long right tail, like
 other distance features in this project).
 
-Output (--out-dir; default data/processed/poi_features/, and ..._dryrun/ for --limit or
+Output (--out-dir; default data/processed/poi_distance_features/, and ..._dryrun/ for --limit or
 --dry-run): poi_cache.npz (geoid, embedding [N x P, log1p km], lat, lon, manifest -- the
 shape run_ridge_baseline.py-style --cache loaders expect); poi_cache_manifest.json;
 poi_cache_report.txt. Never writes into data/processed/mind_embeddings/.
@@ -67,8 +67,8 @@ from run_ridge_baseline import git_commit, parse_list  # noqa: E402
 
 DEFAULT_TRACTS = REPO_ROOT / "data" / "processed" / "ACS" / "acs_tracts_filtered.parquet"
 RAW_CACHE = REPO_ROOT / "data" / "raw" / "overture_poi" / "places_conus.parquet"
-REAL_OUT = REPO_ROOT / "data" / "processed" / "poi_features"
-DRYRUN_OUT = REPO_ROOT / "data" / "processed" / "poi_features_dryrun"
+REAL_OUT = REPO_ROOT / "data" / "processed" / "poi_distance_features"
+DRYRUN_OUT = REPO_ROOT / "data" / "processed" / "poi_distance_features_dryrun"
 MIND_CACHE = REPO_ROOT / "data" / "processed" / "mind_embeddings"
 EARTH_KM = 6371.0
 CONUS_BBOX = (-125.0, 24.0, -66.0, 50.0)  # xmin, ymin, xmax, ymax
@@ -167,7 +167,7 @@ def main(argv=None):
     out_dir = args.out_dir.resolve()
     if out_dir == MIND_CACHE.resolve():
         sys.exit(f"Refusing to write into {MIND_CACHE}: that is the MIND cache. Use the "
-                 "default (poi_features/) or another --out-dir.")
+                 "default (poi_distance_features/) or another --out-dir.")
     if args.dry_run and out_dir == REAL_OUT.resolve():
         sys.exit(f"Refusing to write a dry-run or partial cache into {REAL_OUT}.")
 
