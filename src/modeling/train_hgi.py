@@ -117,31 +117,47 @@ class HGI(nn.Module):
         self.heads = heads
         self.width = width
 
+    def pool_chunk(self, poi, groups, query, n_tracts):
+        """One chunk's raw (unnormalized) contribution to pooled/total. A separate method
+        so it can be checkpointed per chunk in pool() below: its own activations (keys,
+        scores, values, ...) are freed right after this returns, and only recomputed one
+        chunk at a time during backward -- bounding peak memory to about one chunk's
+        worth, not every chunk's at once. Chunking the forward pass alone (without this)
+        doesn't help during training: checkpoint's backward recompute still needs every
+        chunk's activations alive simultaneously if they're not each checkpointed too."""
+        head_width = self.width // self.heads
+        keys = self.keys(poi).view(-1, self.heads, head_width)
+        scores = (keys * query).sum(dim=-1) / self.width ** 0.5
+        index = groups[:, None].expand_as(scores)
+        maxima = scores.new_full((n_tracts, self.heads), -torch.inf)
+        maxima.scatter_reduce_(0, index, scores.detach(), reduce="amax")
+        weight = (scores - maxima[groups]).exp()
+        chunk_total = scores.new_zeros((n_tracts, self.heads))
+        chunk_total.scatter_add_(0, index, weight)
+        values = self.values(poi).view(-1, self.heads, head_width)
+        chunk_pooled = values.new_zeros((n_tracts, self.heads, head_width))
+        chunk_pooled.index_add_(0, groups, values * weight[..., None])
+        return chunk_pooled, chunk_total
+
     def pool(self, poi_all, graph):
         """One learned query per head, with a separate softmax for each tract. Processed
-        in graph.pool_chunks pieces (whole tracts each, never split) to bound peak
-        memory: summing each tract's raw weighted values over its one containing chunk,
-        then dividing the total by the total weight at the end, is exactly the same
-        computation as normalizing per-POI weights before summing in a single pass --
-        division distributes over a sum by a shared constant, so this is identical
-        arithmetic, not an approximation."""
+        in graph.pool_chunks pieces (whole tracts each, never split) so pool_chunk's
+        checkpointing bounds peak memory: summing each tract's raw weighted values over
+        its one containing chunk, then dividing the total by the total weight at the end,
+        is exactly the same computation as normalizing per-POI weights before summing in
+        a single pass -- division distributes over a sum by a shared constant, so this is
+        identical arithmetic, not an approximation."""
         head_width = self.width // self.heads
         query = self.query_map(self.query).view(self.heads, head_width)
         total = query.new_zeros((graph.n_tracts, self.heads))
         pooled = query.new_zeros((graph.n_tracts, self.heads, head_width))
         for lo, hi in zip(graph.pool_chunks[:-1], graph.pool_chunks[1:]):
-            nodes = graph.pool_nodes[lo:hi]
+            poi = poi_all[graph.pool_nodes[lo:hi]]
             groups = graph.pool_regions[lo:hi]
-            poi = poi_all[nodes]
-            keys = self.keys(poi).view(-1, self.heads, head_width)
-            scores = (keys * query).sum(dim=-1) / self.width ** 0.5
-            index = groups[:, None].expand_as(scores)
-            maxima = scores.new_full((graph.n_tracts, self.heads), -torch.inf)
-            maxima.scatter_reduce_(0, index, scores.detach(), reduce="amax")
-            weight = (scores - maxima[groups]).exp()
-            total.scatter_add_(0, index, weight)
-            values = self.values(poi).view(-1, self.heads, head_width)
-            pooled.index_add_(0, groups, values * weight[..., None])
+            chunk_pooled, chunk_total = checkpoint(self.pool_chunk, poi, groups, query,
+                                                   graph.n_tracts, use_reentrant=False)
+            pooled = pooled + chunk_pooled
+            total = total + chunk_total
         has_poi = total.sum(dim=1, keepdim=True) > 0
         pooled = pooled / torch.where(total > 0, total, total.new_ones(())).unsqueeze(-1)
         pooled = pooled.reshape(graph.n_tracts, self.width) + query.flatten()
