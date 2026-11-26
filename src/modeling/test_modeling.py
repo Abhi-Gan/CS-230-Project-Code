@@ -60,6 +60,19 @@ def scale_vector(w, gamma, edges):
     return s
 
 
+def ridge_fit_path(Zt, yt, alphas):
+    """Shared by direct_r2 and direct_train: ridge coefficients at every alpha, fit on
+    (Zt, yt) with an unpenalized intercept (centered out). Returns zb, yb (the centering
+    constants predictions are built around), Zc, yc (Zt, yt centered -- direct_train
+    scores against these directly) and ws, the len(alphas) x w coefficient array."""
+    zb, yb = Zt.mean(axis=0), yt.mean()
+    Zc, yc = Zt - zb, yt - yb
+    ZtZ, Zty = Zc.T @ Zc, Zc.T @ yc
+    w = Zt.shape[1]
+    ws = np.stack([np.linalg.solve(ZtZ + a * np.eye(w), Zty) for a in alphas])
+    return zb, yb, Zc, yc, ws
+
+
 def direct_r2(X, Y, rows, folds, configs, alphas, edges, exclude=None):
     """For each fold, configuration, alpha and target: standardize with the mean and
     population SD of all the fold's training rows (constant dimension: SD 1), scale the
@@ -83,17 +96,13 @@ def direct_r2(X, Y, rows, folds, configs, alphas, edges, exclude=None):
                 ot, ov = ~np.isnan(Y[tr, v]), ~np.isnan(Y[va, v])
                 if ot.sum() < 2 or ov.sum() < 2:
                     continue
-                Zt, yt = Ztr[ot], Y[tr, v][ot]
-                zb, yb = Zt.mean(axis=0), yt.mean()
-                Zc, yc = Zt - zb, yt - yb
                 yv = Y[va, v][ov]
                 sst = ((yv - yv.mean()) ** 2).sum()
                 constant = sst <= 1e-12 * (yv ** 2).sum()
                 sst_out[f, v] = 0.0 if constant else sst
-                ZtZ, Zty = Zc.T @ Zc, Zc.T @ yc
-                for k, a in enumerate(alphas):
-                    wv = np.linalg.solve(ZtZ + a * np.eye(w), Zty)
-                    pred = yb + (Zva[ov] - zb) @ wv
+                zb, yb, _, _, ws = ridge_fit_path(Ztr[ot], Y[tr, v][ot], alphas)
+                for k in range(len(alphas)):
+                    pred = yb + (Zva[ov] - zb) @ ws[k]
                     sse = ((pred - yv) ** 2).sum()
                     sse_out[f, c, k, v] = sse
                     if not constant:
@@ -121,16 +130,13 @@ def direct_train(X, Y, rows, folds, configs, alphas, edges, exclude=None):
                 ot = ~np.isnan(Y[tr, v])
                 if ot.sum() < 2:
                     continue
-                Zt, yt = Ztr[ot], Y[tr, v][ot]
-                zb, yb = Zt.mean(axis=0), yt.mean()
-                Zc, yc = Zt - zb, yt - yb
+                yt = Y[tr, v][ot]
+                _, yb, Zc, yc, ws = ridge_fit_path(Ztr[ot], yt, alphas)
                 sst = (yc ** 2).sum()
                 constant = sst <= 1e-12 * (yt ** 2).sum()
                 sst_out[f, v] = 0.0 if constant else sst
-                ZtZ, Zty = Zc.T @ Zc, Zc.T @ yc
-                for k, a in enumerate(alphas):
-                    wv = np.linalg.solve(ZtZ + a * np.eye(w), Zty)
-                    pred = yb + Zc @ wv
+                for k in range(len(alphas)):
+                    pred = yb + Zc @ ws[k]
                     sse_out[f, c, k, v] = ((pred - yt) ** 2).sum()
     return sse_out, sst_out
 
