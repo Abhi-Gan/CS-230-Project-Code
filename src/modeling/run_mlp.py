@@ -50,6 +50,14 @@ means with the report weights, +- a jackknife over folds. The D6 metric is the a
 the weighted-mean R^2 vs log2(m) curve over the ladder, divided by its length (so it is
 the curve's average height).
 
+Also reports a training-side number per probe width: each fold's probe scored in-sample,
+on the same fit rows it was trained on (ridge_cp.cross_validate's include_train, on by
+default) -- not held out at all, but the natural analog of run_coordinate_baseline.py's
+leave-one-out training number, and what lets you tell whether a gap between this and the
+validation curve reflects a real geographic-transfer problem or just this input's general
+ceiling. Alpha is selected independently for this side, exactly as the validation side
+does.
+
 Full-information check (--full-info, D3's upper reference): the same training with no
 embedding bottleneck (mlp.FullInfoMLP), scored on its own predictions for each validation
 fold -- no probes, no alpha, no ladder. Pooled R^2 per target exactly as above (SST around
@@ -64,7 +72,8 @@ the training-target variant, a random suffix):
     artifacts/report.txt       the summary
     artifacts/summary.csv      one row per probe width m
     artifacts/per_target.csv   pooled R^2 per target at the ladder widths
-    artifacts/scores.npz       SSE[fold, m, alpha, target], SST[fold, target], n_val,
+    artifacts/scores.npz       SSE/SST/n_val (validation) and SSE_train/SST_train/n_train
+                               (in-sample), each [fold, m, alpha, target] or [fold, target],
                                widths, alphas, target ids, eval_only and headline flags,
                                weights (report), loss_weights, folds, run_folds (scored
                                targets only)
@@ -110,6 +119,24 @@ def d6_auc(widths, r2_by_width, ladder):
 
 def unit_scale(width, gamma):
     return np.ones(width)
+
+
+def probe_curve_lines(ladder, summ, pos, key, n_key, se_key=None, all_key=None,
+                      headline_key=None, partial=False):
+    """One report line per ladder width m, shared by the validation and training-side
+    probe curves: value, optionally +- jackknife SE [all-fold selection], targets scored,
+    optionally a headline mean (validation only)."""
+    lines = []
+    for m in ladder:
+        s = summ[pos[m]]
+        line = f"  m {m:>3}: {s[key]:.4f}"
+        if not partial and se_key:
+            line += f" +- {s[se_key]:.4f} [{s[all_key]:.4f}]"
+        line += f"  ({s[n_key]} targets)"
+        if headline_key and np.isfinite(s[headline_key]):
+            line += f"; headline {s[headline_key]:.4f}"
+        lines.append(line)
+    return lines
 
 
 def main():
@@ -256,6 +283,9 @@ def main():
     SSE = np.full((K, len(widths), len(R.ALPHAS), V), np.nan)
     SST = np.full((K, V), np.nan)
     n_val = np.zeros((K, V), dtype=int)
+    SSE_tr = np.full((K, len(widths), len(R.ALPHAS), V), np.nan)
+    SST_tr = np.full((K, V), np.nan)
+    n_train = np.zeros((K, V), dtype=int)
     Yp = ds.Y[rows][:, cols]
     log_rows, fold_info = [], []
     t_start = time.time()
@@ -272,6 +302,7 @@ def main():
         cvf = R.cross_validate(Z, Yp, np.arange(len(rows)), folds, probe_cfg, plain=True,
                                only_fold=f, exclude=fs["gap"], log=lambda *_: None)
         SSE[f], SST[f], n_val[f] = cvf["sse"][f], cvf["sst"][f], cvf["n_val"][f]
+        SSE_tr[f], SST_tr[f], n_train[f] = cvf["sse_train"][f], cvf["sst_train"][f], cvf["n_train"][f]
         log_rows += [{"fold": f, **h} for h in hist]
         fold_info.append({"fold": f, "epochs": len(hist), "best_epoch": tf_["best_epoch"],
                           "best_inner_loss": tf_["best_inner_loss"], "n_fit": tf_["n_fit"],
@@ -282,6 +313,7 @@ def main():
               f"{fold_info[-1]['seconds']:.0f}s; probes scored", flush=True)
 
     sel = R.select(SSE, SST)
+    sel_tr = R.select(SSE_tr, SST_tr)
     partial = len(run_folds) < K
     summ = []
     for i, m in enumerate(widths):
@@ -292,15 +324,24 @@ def main():
                      "r2_all_fold_selection": R.weighted_mean(sel["r2_all_folds"][i], w_rep),
                      "r2_headline_mean": C.headline_mean(
                          sel["r2_all_folds" if partial else "r2_heldout_fold"][i], tset),
-                     "n_targets_scored": int(np.isfinite(sel["r2_heldout_fold"][i][is_tr]).sum())})
+                     "n_targets_scored": int(np.isfinite(sel["r2_heldout_fold"][i][is_tr]).sum()),
+                     "r2_train_heldout_fold_selection": R.weighted_mean(
+                         sel_tr["r2_heldout_fold"][i], w_rep),
+                     "se_train_jackknife": R.jackknife_se(sel_tr["heldout_sse"][:, i][run_folds],
+                                                          sel_tr["heldout_sst"][:, i][run_folds], w_rep),
+                     "r2_train_all_fold_selection": R.weighted_mean(sel_tr["r2_all_folds"][i], w_rep),
+                     "n_targets_train_scored": int(
+                         np.isfinite(sel_tr["r2_heldout_fold"][i][is_tr]).sum())})
     key = "r2_all_fold_selection" if partial else "r2_heldout_fold_selection"
+    key_tr = "r2_train_all_fold_selection" if partial else "r2_train_heldout_fold_selection"
     per_key = "r2_all_folds" if partial else "r2_heldout_fold"  # the matching per-target array
+    per_key_tr = "r2_all_folds" if partial else "r2_heldout_fold"
     auc = d6_auc(widths, [s[key] for s in summ], ladder)
 
-    np.savez(out / "scores.npz", SSE=SSE, SST=SST, n_val=n_val, widths=np.array(widths),
-             alphas=R.ALPHAS, target_ids=tset["ids"], eval_only=tset["eval_only"],
-             headline=tset["headline"], weights=w_rep, loss_weights=u[cols], folds=folds,
-             run_folds=np.array(run_folds))
+    np.savez(out / "scores.npz", SSE=SSE, SST=SST, n_val=n_val, SSE_train=SSE_tr, SST_train=SST_tr,
+             n_train=n_train, widths=np.array(widths), alphas=R.ALPHAS, target_ids=tset["ids"],
+             eval_only=tset["eval_only"], headline=tset["headline"], weights=w_rep,
+             loss_weights=u[cols], folds=folds, run_folds=np.array(run_folds))
     with open(out / "summary.csv", "w", newline="") as fh:
         wr = csv.DictWriter(fh, fieldnames=list(summ[0])); wr.writeheader(); wr.writerows(summ)
     with open(out / "training_log.csv", "w", newline="") as fh:
@@ -309,11 +350,12 @@ def main():
     with open(out / "per_target.csv", "w", newline="") as fh:
         wr = csv.writer(fh)
         wr.writerow(["variable_id", "table", "family", "weight", "loss_weight", "eval_only",
-                     "headline"] + [f"r2_m{m}" for m in ladder])
+                     "headline"] + [f"r2_m{m}" for m in ladder] + [f"r2_train_m{m}" for m in ladder])
         for v, row in tg.iterrows():
             wr.writerow([row["variable_id"], row["table"], row["family"], f"{w_rep[v]:.6g}",
                          f"{u[cols][v]:.6g}", not row["is_training"], bool(row["is_headline"])]
-                        + [f"{sel[per_key][pos[m], v]:.6g}" for m in ladder])
+                        + [f"{sel[per_key][pos[m], v]:.6g}" for m in ladder]
+                        + [f"{sel_tr[per_key_tr][pos[m], v]:.6g}" for m in ladder])
 
     import pandas as pd
     import scipy
@@ -343,14 +385,8 @@ def main():
              f"Scored: {tset['label']}; report weights {args.weights}",
              "", f"Probe R^2 by prefix size m (weighted mean pooled R^2 over the scored training "
                  f"targets; {sel_label}; equal-weight headline mean last):"]
-    for m in ladder:
-        s = summ[pos[m]]
-        lines.append(f"  m {m:>3}: {s[key]:.4f}"
-                     + ("" if partial else f" +- {s['se_jackknife']:.4f} "
-                                           f"[{s['r2_all_fold_selection']:.4f}]")
-                     + f"  ({s['n_targets_scored']} targets)"
-                     + (f"; headline {s['r2_headline_mean']:.4f}"
-                        if np.isfinite(s["r2_headline_mean"]) else ""))
+    lines += probe_curve_lines(ladder, summ, pos, key, "n_targets_scored", "se_jackknife",
+                               "r2_all_fold_selection", "r2_headline_mean", partial)
     lines.append(f"D6 metric (average of the curve over log2 m, ladder): {auc:.4f}")
     fam = tg["family"].to_numpy()
     full = pos[args.dim]
@@ -359,6 +395,11 @@ def main():
         msk = (fam == fm) & is_tr
         vals = sel[per_key][full][msk]
         lines.append(f"  {fm}: {R.weighted_mean(vals, w_rep[msk]):.4f} ({int(msk.sum())} targets)")
+    lines += ["", "Training (in-sample: each fold's probe scored on its own fit rows, not held "
+                  "out -- the generalization-gap analog of run_coordinate_baseline.py's "
+                  "leave-one-out training number; alpha selected independently for this side):"]
+    lines += probe_curve_lines(ladder, summ, pos, key_tr, "n_targets_train_scored",
+                               "se_train_jackknife", "r2_train_all_fold_selection", partial=partial)
     lines += ["", "Training (fit / early-stopping sets from the split file):"]
     for fi in fold_info:
         lines.append(f"  fold {fi['fold']}: {fi['epochs']} epochs, best {fi['best_epoch']}, "
