@@ -258,3 +258,69 @@ Claude Code should automatically track AI usage for us to disclose here:
   Tested the wrapper with simulated training and S3 commands, including graph
   reuse, training failure, checkpoint resume, and upload failure. No instance
   was launched or shut down during testing.
+
+## 2026-11-26 — Claude Code (Sonnet 5), Abhi
+
+- Added training-side (in-sample) R^2 reporting to `run_mlp.py`, reusing
+  `ridge_cp.cross_validate`'s `include_train` option added earlier; factored the
+  validation/training report-line loops into one shared `probe_curve_lines` helper.
+- After Abhi trained HGI on EC2 (PR #60), diagnosed why it underperforms the POI-distance
+  baseline: read the HGI paper directly to check specific design claims rather than
+  assume them, then built `src/notebooks/hgi_vs_poi_pertarget.ipynb` with real executed
+  per-target, per-density, and geographic diagnostics (mirroring `check_outputs.ipynb`'s
+  conventions). Found the shortfall is selective (worst on race/language/migration
+  composition and median home value, not uniform), and -- contrary to the initial
+  hypothesis -- gets *worse* in dense tracts, not sparse ones (Spearman rho = 0.256),
+  consistent with a fixed-width embedding running out of room in POI-dense areas rather
+  than the GCN having too little to work with in sparse ones.
+- Fixed `run_poi_baseline.py`'s run-id/report labeling, hardcoded to "POI" even when
+  scoring a different cache (e.g. HGI): now reads the tag and label from the cache's own
+  `manifest["kind"]`.
+- Widened HGI to 256 dimensions to test an information-bottleneck hypothesis; hit a CUDA
+  OOM on EC2. First fix (chunking the attention-pooling forward pass) was verified
+  correct on synthetic CPU data but proved insufficient on the real GPU run -- it only
+  bounded forward-only memory, since `torch.utils.checkpoint`'s backward recompute still
+  needed every chunk's activations alive at once. Diagnosed this from the second
+  traceback (now inside `.backward()`, not the forward `pool()` line) and implemented the
+  correct fix: checkpointing each pooling chunk individually (`train_hgi.py`), mirroring
+  the existing `pair_loss` chunking pattern already in the file. Re-verified forward and
+  gradient equivalence (float32 ~3e-7 relative, float64 ~1e-14, confirming pure rounding)
+  including nested inside the outer `encode()` checkpoint, plus an empty-tract edge case.
+  Renamed `--pool-batch` to `--pool-chunk` per feedback (it's deterministic chunking, not
+  stochastic batching). PR #61.
+- Rewrote `run_hgi_training.sh`'s argument parsing (a rigid two-token shape accepting
+  only one of `--resume`/`--width`) into a proper flag loop supporting `--resume`,
+  `--width`, and `--pool-chunk` in any combination; verified directly via a temp copy of
+  the script. Pushed the initial `--width` addition directly to `main` instead of via
+  PR -- a process mistake, corrected for the rest of this session (all further HGI
+  changes went through PRs #61/#62).
+- After Abhi reran HGI at width 256 (fixed), extended the per-target notebook: a
+  combined POI+HGI cache test (concatenate both, re-score with `run_poi_baseline.py`,
+  no retraining) found HGI carries real complementary signal at width 64 (0.2591, 0.2510
+  alone -> 0.2899 combined) but destabilizes at width 256 (0.2899 -> 0.2221, jackknife SE
+  up ~14x). Traced this to two of five folds collapsing specifically for the combined
+  cache while POI-distance alone stayed stable on the identical folds -- a held-out-fold
+  alpha-selection instability from collinearity between the two feature blocks at a wider
+  second input, not a genuine loss of signal.
+- Ran `run_coordinate_baseline.py` again for IDW-on-raw-(lat,lon) context (reproduced the
+  already-documented D8 result exactly: 0.1616 validation, 0.3608 leave-one-out training,
+  PR #56) and added `run_mlp.py --input-kind raw`, a third option alongside `mind`/`hgi`
+  for any flat embedding cache (unit-scaled, width read from the cache's own array, no
+  manifest contract required) -- `--input-kind hgi` and the MIND path both reject a
+  cache of this shape outright (a hard `chunk_edges`/manifest-key error, not a silent
+  mismatch). Used it to run the Matryoshka MLP on the combined POI+HGI-64 cache: 0.3803
+  validation / 0.4649 training R^2, the best result in the project so far, beating plain
+  ridge on the identical input by 0.09 R^2 and revising the apparent ~0.3 training
+  ceiling (which turned out to be the ceiling of what either representation, or a linear
+  combination of them, could resolve -- not of the information available).
+- Reorganized the notebook for team handoff: a documented setup section (which S3
+  artifacts a fresh clone needs and the exact pull commands), explicit HGI-64-vs-HGI-256
+  labeling throughout (variable and column renames, chart/axis titles), reordered
+  sections into a coherent narrative, and a closing summary of what's established and
+  open next steps. Committed `predict_tracts.py` and `check_outputs.ipynb` alongside it
+  (both finished from the 11/25 work above but never actually committed) since the new
+  notebook's diagnostics follow their conventions directly. Updated the modeling README
+  (new table rows, the `--width`/`--pool-chunk` flags from PR #61 that were never
+  documented, the new `--input-kind raw` option). PR #62.
+- Uploaded the new combined-cache MLP run to S3
+  (`s3://cs-230-data/runs/20261126-161928-mlp-split-w286g1-pruned-ef2c3b/`).
