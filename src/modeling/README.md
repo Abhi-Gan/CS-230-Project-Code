@@ -12,10 +12,12 @@ never be committed.)
 | `ridge_cp.py` | Chunked-penalty ridge on MIND (D8) with exact cross-validation from per-fold sums |
 | `run_ridge_baseline.py` | Runs the D8 baseline over D6's 11 configurations and writes results to `data/runs/` |
 | `run_coordinate_baseline.py` | The coordinate-only baseline (D8, #48): inverse-distance weighting on (lat, lon) alone, no MIND; also reports a leave-one-out training-side number for comparison |
+| `run_poi_baseline.py` | Plain (unchunked) ridge on any flat feature cache with a `kind` in its manifest -- POI-distance by default, but also HGI's own cache or a hand-built combined one; the run id and report label come from the cache's own `manifest["kind"]`, not the script's name |
 | `correlogram.py` | Residual correlogram by neighbor rank, and the k rule (U4) |
 | `buffer_correlogram.py` | Chooses U4's buffer k (`build_splits.py --buffer-k`) from D8's out-of-fold residuals (#28) |
 | `mlp.py` | The Matryoshka MLP (D1, D2, D7); fits on the split file's fit tracts and stops early on its stop tracts (D14) |
-| `run_mlp.py` | Trains it on the split file's folds and scores the embedding with ridge probes (U5), like the baseline; `--train-targets` picks the training-target variant (D12(b); default `main`, the pruned design) |
+| `run_mlp.py` | Trains it on the split file's folds and scores the embedding with ridge probes (U5), like the baseline; `--train-targets` picks the training-target variant (D12(b); default `main`, the pruned design); `--input-kind` is `mind` (default), `hgi`, or `raw` (any other flat cache, e.g. a hand-built combined one -- width read from the cache's own array, no MIND-style chunk penalty) |
+| `predict_tracts.py` | Per-tract predictions for a finished `run_mlp.py` run (error maps, area/density correlation, worst-case tracts) -- reuses the run's own saved checkpoints and `mlp.py`'s `predict()`, so it can't drift from what the run actually did |
 | `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
 | `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
 | `ceiling_check.py` | Is the MLP or MIND what limits R^2? Ridge on MIND vs the full-information MLP (`run_mlp.py --full-info`, D3) vs the Matryoshka probe, with paired jackknife SEs |
@@ -375,8 +377,21 @@ pass. The 100-pass budget is a starting point. The profile
 command measures step time and peak allocated GPU memory without writing a checkpoint.
 The default HGI input has 64 dimensions, as in the paper. The downstream model
 uses the entire HGI vector and still learns a 128-dimensional Matryoshka output.
-Use `compare_inputs.py --a <MIND run> --b <HGI run>` for paired scores at the
-shared prefix widths after both runs finish on the same buffered folds.
+`run_hgi_training.sh --width N` retrains at a different embedding width (a checkpoint
+only resumes at the width it was started with); `--pool-chunk N` bounds peak GPU memory
+during the attention-pooling step (default 131,072 -- lower it if a wider embedding runs
+out of memory). Use `compare_inputs.py --a <MIND run> --b <HGI run>` for paired scores at
+the shared prefix widths after both runs finish on the same buffered folds.
+
+**Combining POI-distance and HGI.** The two caches can be concatenated into one flat
+feature vector (geoid-aligned, same tracts) and scored with either `run_poi_baseline.py`
+(plain ridge -- it accepts any cache with a `kind` in its manifest, not just
+POI-distance's own) or `run_mlp.py --input-kind raw` (the Matryoshka MLP on any flat
+cache; unlike `--input-kind hgi` it doesn't need a `train_hgi.py`-style manifest, and
+reads the input width straight from the cache's own array). See
+`src/notebooks/hgi_vs_poi_pertarget.ipynb` for how the combined cache is built and the
+full comparison -- at width 64, the combined cache through the Matryoshka MLP is the
+strongest result in that notebook.
 
 The adaptation follows [Huang et al.](https://doi.org/10.1016/j.isprsjprs.2022.11.021)
 and the [HGI reference code](https://github.com/RightBank/HGI). It uses Overture basic
