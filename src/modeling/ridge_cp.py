@@ -130,7 +130,7 @@ def fold_sd(n, s, G, xmin, xmax):
 
 def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.ndarray,
                    configs, alphas=ALPHAS, log=print, plain: bool = False, only_fold=None,
-                   exclude=None):
+                   exclude=None, include_train: bool = True):
     """Exact K-fold ridge CV. X: N x d (any float dtype); Y: N x V with NaN = missing;
     rows: the training-pool rows to use; folds: fold id (0..K-1) for each of those rows.
     plain=True: inputs that aren't MIND (e.g. an MLP embedding, for U5's probes): any
@@ -141,11 +141,25 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
     folds' tracts among the k nearest of a fold-f tract). Their sums are subtracted, so
     the fit is still exact; feature SDs and the constant-feature check use exactly the
     rows fit on.
+    include_train (default True): also score each fold's fit on its own training rows
+    (in-sample, the generalization-gap analog of run_coordinate_baseline.py's leave-one-
+    out training number): the exact same model (fit on fold f's training rows, excluding
+    the fold buffer), evaluated on those same rows against their own mean -- how well
+    ridge explains the data it was given, not held out at all. On by default: it adds no
+    new eigendecomposition or matrix product (the model's training-side Gram matrix is
+    already diagonalized by Q for the validation score, so Q.T @ A @ Q is exactly
+    diag(lam) and the training cross term is exactly u; only the training sum of squares,
+    O(V) per fold/pattern, is new), so every caller gets it for a cost too small to
+    matter; pass False to skip computing and returning it.
     Returns a dict of arrays:
         sse    (K, n_configs, n_alphas, V)  squared error on each validation fold
         sst    (K, V)  variance around each validation fold's own mean (>= 0)
         r2     (K, n_configs, n_alphas, V)  per-fold R^2 (diagnostics; NaN where SST ~ 0)
         n_val  (K, V)  observed validation tracts
+        sse_train, sst_train, n_train  (same shapes; only if include_train) the in-sample
+            analogs, SST around the fit's own mean (so it coincides with the sum of
+            squares used to build the fit; unlike sst, there's no separate "fold's own
+            mean" to pick)
     SSE and SST are NaN where a target has fewer than 2 observed validation tracts."""
     rows = np.asarray(rows)
     folds = np.asarray(folds)
@@ -185,17 +199,21 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
     SSE = np.full((K, len(configs), len(alphas), V), np.nan)
     SST = np.full((K, V), np.nan)
     n_val = np.zeros((K, V), dtype=int)
+    if include_train:
+        SSE_tr = np.full((K, len(configs), len(alphas), V), np.nan)
+        SST_tr = np.full((K, V), np.nan)
+        n_train = np.zeros((K, V), dtype=int)
     alphas = np.asarray(alphas, dtype=float)
     t0 = time.time()
     for f in (range(K) if only_fold is None else [int(only_fold)]):
         nf, sf, Gf, XYf, syf, syyf = stats[f]
         bn, bs, bG = tot[0] - nf, tot[1] - sf, tot[2] - Gf
-        bXY, bsy = tot[3] - XYf, tot[4] - syf
+        bXY, bsy, bsyy = tot[3] - XYf, tot[4] - syf, tot[5] - syyf
         ex = exclude[f] if exclude is not None else np.zeros(len(rows), bool)
         if ex.any():                                   # the fold buffer: subtract its sums
             exr = np.flatnonzero(ex)
-            ne, se_, Ge, XYe, sye, _ = _sums(X, rows[exr], Y0[exr])
-            bn, bs, bG, bXY, bsy = bn - ne, bs - se_, bG - Ge, bXY - XYe, bsy - sye
+            ne, se_, Ge, XYe, sye, syye = _sums(X, rows[exr], Y0[exr])
+            bn, bs, bG, bXY, bsy, bsyy = bn - ne, bs - se_, bG - Ge, bXY - XYe, bsy - sye, bsyy - syye
             fit_pos = np.flatnonzero((fold_of != f) & ~ex)
             xmin, xmax = _minmax(X, rows[fit_pos])
         else:
@@ -211,36 +229,56 @@ def cross_validate(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nda
             nR, sR, GR = bn - n_mt, bs - s_mt, bG - G_mt
             nv, sv, Gv = nf - n_mv, sf - s_mv, Gf - G_mv
             n_val[f, T] = nv
-            if nR < 2 or nv < 2:
-                continue
+            if include_train:
+                n_train[f, T] = nR
+            if nR < 2:
+                continue  # can't fit at all: no training-side scatter, so no val side either
             xbar = sR / nR
             C = GR - nR * np.outer(xbar, xbar)                 # training scatter
             sy_tr = bsy[T]
             ybar = sy_tr / nR
             b = bXY[:, T] - np.outer(xbar, sy_tr)              # sum (x - xbar)(y - ybar)
-            Vc = Gv - np.outer(sv, xbar) - np.outer(xbar, sv) + nv * np.outer(xbar, xbar)
-            syv, syyv = syf[T], syyf[T]
-            t = XYf[:, T] - np.outer(xbar, syv) - np.outer(sv - nv * xbar, ybar)
-            rr = syyv - 2 * ybar * syv + nv * ybar ** 2        # sum (y - ybar)^2, val rows
-            sst = syyv - syv ** 2 / nv                         # around the fold's own mean
-            ok = sst > 1e-12 * np.maximum(syyv, 1e-300)
-            SST[f, T] = np.where(ok, np.maximum(sst, 0.0), 0.0)  # constant fold: SST 0
+            if include_train:
+                rr_tr = bsyy[T] - sy_tr ** 2 / nR              # sum (y - ybar)^2, fit rows
+                ok_tr = rr_tr > 1e-12 * np.maximum(bsyy[T], 1e-300)
+                SST_tr[f, T] = np.where(ok_tr, np.maximum(rr_tr, 0.0), 0.0)
+            have_val = nv >= 2             # training-side scoring needs none of this
+            if have_val:
+                Vc = Gv - np.outer(sv, xbar) - np.outer(xbar, sv) + nv * np.outer(xbar, xbar)
+                syv, syyv = syf[T], syyf[T]
+                t = XYf[:, T] - np.outer(xbar, syv) - np.outer(sv - nv * xbar, ybar)
+                rr = syyv - 2 * ybar * syv + nv * ybar ** 2    # sum (y - ybar)^2, val rows
+                sst = syyv - syv ** 2 / nv                     # around the fold's own mean
+                ok = sst > 1e-12 * np.maximum(syyv, 1e-300)
+                SST[f, T] = np.where(ok, np.maximum(sst, 0.0), 0.0)  # constant fold: SST 0
             for c, (w, gamma) in enumerate(configs):
                 a = Dinv[:w] if plain else Dinv[:w] * chunk_scale(w, gamma)
                 A = a[:, None] * C[:w, :w] * a[None, :]
                 lam, Q = np.linalg.eigh(A)
                 lam = np.clip(lam, 0.0, None)
                 u = Q.T @ (a[:, None] * b[:w])
-                H = Q.T @ (a[:, None] * Vc[:w, :w] * a[None, :]) @ Q
-                tq = Q.T @ (a[:, None] * t[:w])
+                if have_val:
+                    H = Q.T @ (a[:, None] * Vc[:w, :w] * a[None, :]) @ Q
+                    tq = Q.T @ (a[:, None] * t[:w])
                 for k, alpha in enumerate(alphas):
                     z = u / (lam + alpha)[:, None]
-                    sse = np.einsum("iv,iv->v", z, H @ z) - 2 * np.einsum("iv,iv->v", z, tq) + rr
-                    r2 = np.where(ok, 1.0 - sse / np.where(ok, sst, 1.0), np.nan)
-                    R2[f, c, k, T] = r2
-                    SSE[f, c, k, T] = np.maximum(sse, 0.0)  # exact SSE >= 0; clip rounding
+                    if include_train:
+                        # H_tr = Q.T @ A @ Q = diag(lam) and tq_tr = u exactly (Q diagonalizes
+                        # A by construction), so no extra matrix products are needed here, and
+                        # unlike the validation side this needs no held-out rows at all.
+                        sse_tr = np.einsum("iv,iv->v", z, lam[:, None] * z) \
+                            - 2 * np.einsum("iv,iv->v", z, u) + rr_tr
+                        SSE_tr[f, c, k, T] = np.maximum(sse_tr, 0.0)
+                    if have_val:
+                        sse = np.einsum("iv,iv->v", z, H @ z) - 2 * np.einsum("iv,iv->v", z, tq) + rr
+                        r2 = np.where(ok, 1.0 - sse / np.where(ok, sst, 1.0), np.nan)
+                        R2[f, c, k, T] = r2
+                        SSE[f, c, k, T] = np.maximum(sse, 0.0)  # exact SSE >= 0; clip rounding
         log(f"fold {f + 1}/{K}: {time.time() - t0:.0f}s elapsed")
-    return {"sse": SSE, "sst": SST, "r2": R2, "n_val": n_val}
+    out = {"sse": SSE, "sst": SST, "r2": R2, "n_val": n_val}
+    if include_train:
+        out.update(sse_train=SSE_tr, sst_train=SST_tr, n_train=n_train)
+    return out
 
 
 def oof_predictions(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.ndarray,
