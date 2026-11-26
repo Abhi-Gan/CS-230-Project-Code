@@ -324,6 +324,9 @@ made are tracked as GitHub issues (U1-U6).
      Adopted 11/25 as `run_mlp.py`'s defaults: `--lr 1e-3 --dropout 0.3 --weight-decay
      1e-2 --width 128 --gamma 1` (497k parameters). Every later MLP run (fixed-size
      baselines, seeds, family holdout) uses them unless stated otherwise.
+     Width 128 is MIND-specific: HGI and the POI+HGI combined input (`--input-kind
+     hgi`/`raw`, 11/26) use their whole vector, and the lr/dropout/weight decay above
+     were tuned on MIND, not on those inputs.
   2d. Reliability ceiling (11/25, before more model work): how much R^2 is left to
      win. ACS values are survey estimates with published SEs; a model that knew every
      tract's true value would still miss the sampling noise. Per target and validation

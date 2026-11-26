@@ -310,7 +310,9 @@ The result is `data/runs/<UTC>-tuning-sweep/`: one folder per stage (table, plot
 `selected.json`) and `summary.txt` with the final `run_mlp.py` arguments.
 
 The 11/24 sweep selected lr 1e-3, dropout 0.3, weight decay 1e-2 and MIND width 128 at
-gamma 1 (D11); these are now `run_mlp.py`'s defaults. The input stage always searches
+gamma 1 (D11); these are now `run_mlp.py`'s defaults (width 128 applies to MIND only;
+`--input-kind hgi`/`raw` use the whole vector, and their lr/dropout/weight decay are
+MIND-tuned, not re-tuned). The input stage always searches
 D6's grid over the whole cache (3072), not up to the default width. To repeat the sweep
 from its original starting point, pass `--dropout 0.1 --weight-decay 1e-4 --width 3072`
 (a `--width` given here also sets the cache width the input stage searches).
