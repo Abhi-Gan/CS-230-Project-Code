@@ -254,3 +254,7 @@ Claude Code should automatically track AI usage for us to disclose here:
   checkpoint restart, and a CPU graph-build and embedding-export pilot on
   205 D.C. tracts using real Overture and Census data. The existing MLP and
   modeling suites passed (34/34 and 59/59). No EC2 or nationwide run completed.
+- Added the EC2 HGI job wrapper and documented the S3 inputs and launch command.
+  Tested the wrapper with simulated training and S3 commands, including graph
+  reuse, training failure, checkpoint resume, and upload failure. No instance
+  was launched or shut down during testing.
