@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """
-run_poi_baseline.py -- the POI-only baseline: plain (unchunked) ridge regression on
-build_poi_cache.py's POI-distance features (log1p mean distance to the 3 nearest POIs
-per Overture Places category), scored exactly like run_ridge_baseline.py's MIND ridge and
-run_coordinate_baseline.py's IDW, so all three numbers compare directly on the same split,
-folds, targets and weights.
+run_poi_baseline.py -- plain (unchunked) ridge regression on any flat feature cache with a
+"kind" in its manifest (build_poi_cache.py's POI-distance features by default; also used,
+with --cache, for train_hgi.py's HGI embeddings or any other non-nested cache), scored
+exactly like run_ridge_baseline.py's MIND ridge and run_coordinate_baseline.py's IDW, so
+every such baseline compares directly on the same split, folds, targets and weights. The
+run id, report title and the cache_kind passed to data.load_dataset all come from the
+cache's own manifest["kind"] (e.g. "poi_distance", "hgi"), not from this script's name --
+the name stuck from when there was only one such cache.
 
 Usage:
     python run_poi_baseline.py --split-file ../../data/processed/splits/splits.parquet
@@ -33,7 +36,8 @@ a real geographic-transfer problem or just this input's general ceiling. Alpha i
 independently for this side (its own held-out-fold selection over the training-side
 scores), exactly as run_coordinate_baseline.py selects k independently for its two roles.
 
-Output, in data/runs/<run id>/artifacts/ (run id: UTC time, "poi", a random suffix):
+Output, in data/runs/<run id>/artifacts/ (run id: UTC time, the cache's manifest["kind"]
+    tag -- "poi" or "hgi" so far -- a random suffix):
     report.txt       the summary, human-readable, for both validation and training
     summary.csv      one row per role ("val" or "train"): weighted mean pooled R^2 both
                      ways, jackknife SE, headline mean, targets scored
@@ -65,6 +69,17 @@ import run_common as C  # noqa: E402
 from run_ridge_baseline import git_commit  # noqa: E402
 
 POI_CACHE = D.PROCESSED / "poi_distance_features" / "poi_cache.npz"
+KIND_LABELS = {"poi_distance": ("poi", "POI-distance"), "hgi": ("hgi", "HGI")}
+
+
+def cache_kind_and_label(cache_path):
+    """The run-id tag and human label for this cache, from its own manifest["kind"] --
+    never hardcoded to "poi", so a run on a different cache (e.g. train_hgi.py's HGI
+    embeddings) isn't mislabeled as a POI run."""
+    with np.load(cache_path, allow_pickle=False) as npz:
+        manifest = json.loads(str(npz["manifest"])) if "manifest" in npz.files else {}
+    kind = manifest.get("kind")
+    return KIND_LABELS.get(kind, (kind or "ridge", kind or "unlabeled")), manifest
 
 
 def main():
@@ -90,9 +105,11 @@ def main():
     args = p.parse_args()
 
     t_start = time.time()
+    (tag, label), _ = cache_kind_and_label(args.cache)
     ds = D.load_dataset(args.split_file, tracts_path=args.tracts, variables_path=args.variables,
                         cache_path=args.cache, exclude_families=args.exclude_family,
-                        weights=args.weights, allow_incomplete_build=args.allow_incomplete_build)
+                        weights=args.weights, allow_incomplete_build=args.allow_incomplete_build,
+                        cache_kind=tag)
     rows = ds.rows("train")
     if not (ds.tracts["role"].to_numpy()[rows] == "train").all():
         sys.exit("internal error: non-train tracts in the training pool; nothing was run")
@@ -110,7 +127,7 @@ def main():
     print(f"Split: {args.split_file}")
     print(f"Tracts by role: {ds.info['n_tracts_by_role']}; {K} PUMA-grouped folds with fold buffers")
     print(f"Targets: {tset['label']}")
-    print(f"{len(cols)} targets scored ({args.weights} weights); POI inputs: {d}-d"
+    print(f"{len(cols)} targets scored ({args.weights} weights); {label} inputs: {d}-d"
           + (f" ({len(categories)} categories)" if categories else ""))
 
     if args.dry_run:
@@ -135,7 +152,7 @@ def main():
     n_scored = int(np.isfinite(r2_heldout[is_tr]).sum())
     n_scored_tr = int(np.isfinite(r2_heldout_tr[is_tr]).sum())
 
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-poi-" + uuid.uuid4().hex[:6]
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + f"-{tag}-" + uuid.uuid4().hex[:6]
     out = args.out_root / run_id / "artifacts"
     out.mkdir(parents=True)
     np.savez(out / "scores.npz", SSE=cv["sse"], SST=cv["sst"], R2=cv["r2"], n_val=cv["n_val"],
@@ -172,7 +189,7 @@ def main():
     import pandas as pd
     import scipy
     info = {"run_id": run_id, "command": sys.argv, "n_folds": K, "fold_buffer": True,
-            "input_width": d, "categories": categories, "targets": tset["label"],
+            "input_kind": tag, "input_width": d, "categories": categories, "targets": tset["label"],
             "target_analysis": tset["provenance"], "alphas": R.ALPHAS.tolist(),
             "git_commit": git_commit(),
             "versions": {"numpy": np.__version__, "pandas": pd.__version__,
@@ -180,11 +197,11 @@ def main():
             "seconds": round(time.time() - t_start, 1), "data": ds.info}
     (out / "run_info.json").write_text(json.dumps(info, indent=1, default=str) + "\n")
 
-    lines = [f"POI-only baseline: plain ridge on POI-distance features: {run_id}",
+    lines = [f"Plain ridge baseline ({label} input): {run_id}",
              f"Split file: {args.split_file}; {K} PUMA-grouped folds with fold buffers (D14), "
              f"over {len(rows):,} training-pool tracts",
              f"Targets: {tset['label']}; {args.weights} weights over the training targets",
-             f"Input: {d}-d POI-distance features"
+             f"Input: {d}-d {label} features"
              + (f" ({len(categories)} Overture categories, log1p km to 3 nearest)"
                 if categories else ""),
              "", "Validation (held-out fold): weighted mean pooled R^2 over the scored "
