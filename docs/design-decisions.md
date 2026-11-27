@@ -333,6 +333,44 @@ made are tracked as GitHub issues (U1-U6).
      Width 128 is MIND-specific: HGI and the POI+HGI combined input (`--input-kind
      hgi`/`raw`, 11/26) use their whole vector, and the lr/dropout/weight decay above
      were tuned on MIND, not on those inputs.
+     **Checked on the combined input (11/26-27):** since POI + HGI-64 (`--input-kind
+     raw`) became the best input found (`src/notebooks/hgi_vs_poi_pertarget.ipynb`,
+     PR \#62 -- not a revision of D6 itself, which only covers MIND's own width/gamma),
+     we ran the same lr -> dropout ->
+     weight-decay sweep directly on it (`--stages lr,dropout,weight_decay`, skipping
+     the input stage, which tunes MIND's width/gamma and refuses any other
+     `--input-kind`, `run_tuning_sweep.py`). Winner: `--lr 3e-4
+     --dropout 0.5` (weight decay 1e-2, unchanged). Paired jackknife comparison against
+     the inherited MIND-tuned configuration (`compare_runs.py`, same folds, two seeds):
+
+     | metric | seed 0 diff | seed 0 paired SE | seed 1 diff | seed 1 paired SE |
+     |---|---|---|---|---|
+     | D6 curve height | +0.0013 | 0.0005 (2.43 SE) | +0.0007 | 0.0007 (1.09 SE) |
+     | mean R^2, m <= 8 | +0.0013 | 0.0004 (3.44 SE) | +0.0012 | 0.0003 (3.73 SE) |
+     | R^2 at m = 128 | +0.0006 | 0.0007 (0.85 SE) | -0.0005 | 0.0013 (-0.35 SE) |
+
+     D6 curve height beats the inherited configuration by >1 paired SE at both seeds,
+     which by the rule above ("adopt only if a second seed pair agrees") is a technical
+     pass -- but the margin roughly halved (2.43 -> 1.09 SE), so we read this as a
+     borderline, non-robust signal, not a confirmed win. At m = 128 (this project's
+     actual headline number throughout), the two configurations are tied at both seeds
+     and the sign even flips (+0.85 SE, then -0.35 SE) -- consistent evidence of a tie,
+     not of an improvement. Mean R^2 at m <= 8 is the one genuinely robust difference
+     (>3 SE both times): the swept configuration (lower lr, higher dropout) appears to
+     help specifically at small prefixes, a real but secondary finding given the
+     project's metric is the full curve/m = 128, not small-m alone.
+     **Decision: kept the inherited MIND-tuned configuration** (`--lr 1e-3 --dropout
+     0.3 --weight-decay 1e-2`) for every POI/HGI/combined-input run, consistent with
+     the standing rule above ("every later MLP run... uses them unless stated
+     otherwise") -- the headline metric ties cleanly across two seeds, and the one
+     metric that did show a sweep-winner edge did not replicate robustly on a second
+     seed. Not repeated for every input in the comparison (only the eventual best one);
+     disclosed as a limitation, not assumed to generalize to the other inputs. Runs:
+     seed 0 `20261126-161928-mlp-split-w286g1-pruned-ef2c3b` (inherited) vs.
+     `20261126-231649-mlp-split-w286g1-pruned-fe796c` (swept, from
+     `poi-hgi64-combined-sweep/20261126-223250-tuning-sweep/`, S3); seed 1
+     `20261127-185526-mlp-split-w286g1-pruned-e62830` (inherited) vs.
+     `20261127-190129-mlp-split-w286g1-pruned-f29ac1` (swept).
   2d. Reliability ceiling (11/25, before more model work): how much R^2 is left to
      win. ACS values are survey estimates with published SEs; a model that knew every
      tract's true value would still miss the sampling noise. Per target and validation
