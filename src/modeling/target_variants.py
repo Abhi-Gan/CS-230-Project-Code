@@ -17,6 +17,10 @@ Training-target variants (only the loss weights u change; Y keeps every target):
     reliability  u = clip(reliability, 0, 1), 1 where it can't be computed (the comparison)
 Evaluation-only targets (headline subtotals, D15) get u = 0 in every variant.
 
+Held-out family (D17; run_mlp.py --holdout-family): any variant's u with every target of
+one family set to 0 (holdout_weights below). The family stays in the evaluation set, so
+the probes score how well the embedding transfers to variables it never trained on.
+
 The evaluation set is the same for every variant, so the three compare: the targets the
 analysis marks in_evaluation_set (the kept targets; all of them under the fallback) plus
 the evaluation-only targets. Pruned targets are never scored, in validation or test.
@@ -121,6 +125,33 @@ def variant_weights(ids, variant: str, a: dict | None, eval_only=None) -> np.nda
     if not (u > 0).any():
         raise VariantError(f"variant {variant!r} gives every target weight 0")
     return u.astype(np.float32)
+
+
+def holdout_weights(u, families, family: str):
+    """A held-out-family rotation's loss weights (D17): u with every target of `family` set
+    to 0, every other weight unchanged. families: each loaded target's family, aligned with
+    u. Returns (weights, mask of the family's targets).
+
+    Refuses a family no loaded target belongs to (a typo, or one dropped by
+    --exclude-family), a family none of whose targets has a positive weight (holding it
+    out would change nothing, so the run would silently be the all-families run), and a
+    result with no positive weight left."""
+    u = np.array(u, dtype=np.float32, copy=True)
+    fam = np.asarray(families).astype(str)
+    if fam.shape != u.shape:
+        raise VariantError(f"internal error: {len(fam)} target families for {len(u)} loss weights")
+    known = sorted(set(fam.tolist()))
+    if family not in known:
+        raise VariantError(f"--holdout-family {family!r} matches no loaded target family; "
+                           f"families are {known}")
+    held = fam == family
+    if not (u[held] > 0).any():
+        raise VariantError(f"no target of family {family!r} has a positive loss weight in this "
+                           "variant, so holding it out would change nothing")
+    u[held] = 0.0
+    if not (u > 0).any():
+        raise VariantError(f"holding out {family!r} leaves no target with a positive loss weight")
+    return u, held
 
 
 def evaluation_mask(ids, a: dict, eval_only=None) -> np.ndarray:

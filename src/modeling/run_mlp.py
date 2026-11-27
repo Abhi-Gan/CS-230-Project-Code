@@ -20,6 +20,10 @@ Usage:
     python run_mlp.py --split-file ... --train-targets all
     python run_mlp.py --split-file ... --train-targets reliability
 
+    # a held-out-family rotation (D17): loss weight 0 on one family's targets, which stay
+    # in the evaluation set, so the probes measure transfer; compare with transfer_report.py
+    python run_mlp.py --split-file ... --holdout-family demographics
+
     # fast iteration: point at build_small_subset.py + build_splits.py's small output
     python run_mlp.py --split-file ../../data/processed-small/splits/splits.parquet \
         --tracts ../../data/processed-small/ACS/acs_tracts_filtered.parquet \
@@ -39,6 +43,11 @@ Targets (run_common.py, target_variants.py):
               "reliability". Evaluation-only headline subtotals get loss weight 0 always.
     scored    the evaluation set, the same in every variant: the kept training targets
               plus the evaluation-only headline subtotals. Pruned targets are never scored.
+    held out  --holdout-family F (D17): the variant's weights with every target of family
+              F set to 0, in the training and the early-stopping loss alike, so F can't
+              shape the embedding; F's targets stay in the evaluation set and the probes
+              score them (transfer). Not --exclude-family, which also drops F from scoring.
+              Recorded in the run's settings, so no sweep reuses it for an all-families run.
     report    --weights (default "uniform", D12): how the scored training targets are
               averaged in the summary and the D6 metric; the headline variables also get
               an equal-weight mean of their own. compare_runs.py compares variant runs
@@ -68,7 +77,7 @@ artifacts are the same files without the probe-width columns.
     python run_mlp.py --split-file ../../data/processed/splits/splits.parquet --full-info
 
 Output, in data/runs/<run id>/ (run id: UTC time, "mlp", the split label, "w<width>g<gamma>",
-the training-target variant, a random suffix):
+the training-target variant, "heldout-<family>" for a held-out-family run, a random suffix):
     artifacts/report.txt       the summary
     artifacts/summary.csv      one row per probe width m
     artifacts/per_target.csv   pooled R^2 per target at the ladder widths
@@ -99,6 +108,7 @@ sys.path.insert(0, str(HERE))
 import data as D  # noqa: E402
 import ridge_cp as R  # noqa: E402
 import run_common as C  # noqa: E402
+import target_variants as TV  # noqa: E402
 from run_ridge_baseline import git_commit, parse_list  # noqa: E402
 
 
@@ -165,6 +175,11 @@ def main():
     p.add_argument("--weights", choices=["uniform", "table"], default="uniform",
                    help="report weights (D12: uniform); the loss weights come from --train-targets")
     p.add_argument("--exclude-family", action="append", default=[])
+    p.add_argument("--holdout-family",
+                   help="D17: loss weight 0 (training and early stopping) on this family's "
+                        "targets, which stay in the evaluation set: the probes then score "
+                        "transfer to variables the embedding never trained on "
+                        "(transfer_report.py compares the rotations)")
     p.add_argument("--tracts", type=Path, default=D.DEFAULT_TRACTS)
     p.add_argument("--variables", type=Path, default=D.DEFAULT_VARIABLES)
     p.add_argument("--cache", type=Path, default=D.DEFAULT_CACHE)
@@ -185,6 +200,13 @@ def main():
 
     if args.gamma <= 0:
         sys.exit("--gamma must be positive")
+    if args.holdout_family is not None:
+        if args.full_info:
+            p.error("--holdout-family needs the Matryoshka embedding and its probes; the "
+                    "full-information model (--full-info) has neither")
+        if args.holdout_family in args.exclude_family:
+            p.error(f"--holdout-family {args.holdout_family} is also --exclude-family: "
+                    "excluding drops it from scoring, so nothing would measure transfer")
     scale_fn = R.chunk_scale
     if args.input_kind == "hgi":
         if args.width is not None or args.gamma != 1.0:
@@ -219,6 +241,11 @@ def main():
                     weight_decay=args.weight_decay, batch_size=args.batch_size,
                     max_epochs=args.max_epochs, patience=args.patience, seed=args.seed,
                     full_info=args.full_info)
+    if args.holdout_family is not None:   # D17; absent otherwise (older runs match as before)
+        settings["holdout_family"] = args.holdout_family
+    # what mlp.train_fold takes: holdout_family is recorded, not a training setting (it
+    # acts through the loss weights u)
+    fold_kw = {k: v for k, v in settings.items() if k != "holdout_family"}
     if args.print_settings:   # what run_info.json's "settings" will hold; no data loaded
         print(json.dumps({k: v for k, v in settings.items() if k != "scale_fn"}))
         return
@@ -239,6 +266,23 @@ def main():
     if any(f not in range(K) for f in run_folds):
         sys.exit(f"--folds must be within 0..{K - 1}")
     tset = C.target_setup(ds, args, variant=args.train_targets)
+    holdout = None
+    if args.holdout_family is not None:  # D17: zero the family's loss weights, keep it scored
+        u_variant = tset["u"]
+        try:
+            tset["u"], held_all = TV.holdout_weights(
+                u_variant, ds.targets["family"].to_numpy(dtype=str), args.holdout_family)
+        except TV.VariantError as e:
+            sys.exit(f"targets: {e}")
+        zeroed = held_all & (u_variant > 0)
+        held_scored = held_all[tset["cols"]] & ~tset["eval_only"]
+        if not held_scored.any():
+            sys.exit(f"targets: no target of family {args.holdout_family!r} is in the evaluation "
+                     "set, so nothing would measure transfer")
+        holdout = {"family": args.holdout_family,
+                   "n_zeroed": int(zeroed.sum()),
+                   "zeroed_ids": ds.targets["variable_id"].to_numpy(dtype=str)[zeroed].tolist(),
+                   "n_scored": int(held_scored.sum())}
     u, cols = tset["u"], tset["cols"]                   # loss weights (all loaded targets)
     tg = ds.targets.iloc[cols].reset_index(drop=True)   # the scored targets
     w_rep = tset["weights"]   # report weights over the scored training targets; 0 if evaluation-only
@@ -253,6 +297,9 @@ def main():
     print(f"Targets: {tset['label']}")
     print(f"Training targets: {tset['variant']} (asked for {args.train_targets}); {n_loss} of "
           f"{len(u)} loaded targets with loss weight > 0; {len(cols)} scored")
+    if holdout:
+        print(f"Held-out family (D17): {holdout['family']}: {holdout['n_zeroed']} targets set to "
+              f"loss weight 0; {holdout['n_scored']} of them scored (transfer)")
     print(f"Model: {args.input_label} -> hidden {hidden} -> "
           + ("all targets (full-information, no bottleneck)" if args.full_info else
              f"embedding {args.dim}; heads at {list(ladder)}")
@@ -265,7 +312,7 @@ def main():
         f0 = run_folds[0]
         fit, stop = rows[fs["mlp_fit"][f0]], rows[fs["mlp_stop"][f0]]
         t0 = time.time()
-        model, _, _ = M.train_fold(ds.X, ds.Y, u, fit, stop, **dict(settings, max_epochs=1),
+        model, _, _ = M.train_fold(ds.X, ds.Y, u, fit, stop, **dict(fold_kw, max_epochs=1),
                                    max_steps=30, log=lambda *_: None)
         per_step = (time.time() - t0) / 30
         n_params = int(sum(np.prod(v.shape) for v in model.trainable_variables))
@@ -282,7 +329,8 @@ def main():
                              M, tf, keras)
 
     run_id = (datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-mlp-split"
-              + f"-w{args.width}g{args.gamma:g}-{tset['variant']}-" + uuid.uuid4().hex[:6])
+              + f"-w{args.width}g{args.gamma:g}-{tset['variant']}-"
+              + (f"heldout-{holdout['family']}-" if holdout else "") + uuid.uuid4().hex[:6])
     out, ckpt = args.out_root / run_id / "artifacts", args.out_root / run_id / "checkpoints"
     out.mkdir(parents=True); ckpt.mkdir()
 
@@ -300,7 +348,7 @@ def main():
         fit, stop = rows[fs["mlp_fit"][f]], rows[fs["mlp_stop"][f]]
         print(f"\nFold {f}: fitting on {len(fit):,} tracts, early stopping on {len(stop):,} "
               f"({int(fs['gap'][f].sum()):,} in the fold buffer, never used)", flush=True)
-        model, tf_, hist = M.train_fold(ds.X, ds.Y, u, fit, stop, **settings)
+        model, tf_, hist = M.train_fold(ds.X, ds.Y, u, fit, stop, **fold_kw)
         n_params = int(sum(np.prod(v.shape) for v in model.trainable_variables))
         model.save_weights(str(ckpt / f"fold{f}.weights.h5"))
         np.savez(ckpt / f"fold{f}_transforms.npz",
@@ -370,6 +418,7 @@ def main():
                                                                  if k != "scale_fn"},
             "probe_widths": args.probe_widths, "folds_run": run_folds, "partial": partial,
             "train_targets": tset["variant"], "train_targets_requested": args.train_targets,
+            "holdout_family": args.holdout_family, "holdout": holdout,
             "report_weights": args.weights, "n_targets_in_loss": n_loss,
             "n_targets_scored": int(len(cols)), "targets": tset["label"],
             "target_analysis": tset["provenance"], "fold_buffer": True,
@@ -388,7 +437,10 @@ def main():
              f"Input: {args.input_label}; hidden {hidden}; embedding "
              f"{args.dim}; lr {args.lr:g}, weight decay {args.weight_decay:g}, batch "
              f"{args.batch_size}, dropout {args.dropout:g}, seed {args.seed}",
-             f"Training targets: {tset['variant']} ({n_loss} targets with loss weight > 0)",
+             f"Training targets: {tset['variant']} ({n_loss} targets with loss weight > 0)"
+             + (f"; family {holdout['family']} HELD OUT (D17): its {holdout['n_zeroed']} "
+                "targets have loss weight 0 in training and early stopping, and are scored "
+                "as transfer" if holdout else ""),
              f"Scored: {tset['label']}; report weights {args.weights}",
              "", f"Probe R^2 by prefix size m (weighted mean pooled R^2 over the scored training "
                  f"targets; {sel_label}; equal-weight headline mean last):"]
@@ -401,7 +453,22 @@ def main():
     for fm in sorted(set(fam[is_tr])):
         msk = (fam == fm) & is_tr
         vals = sel[per_key][full][msk]
-        lines.append(f"  {fm}: {R.weighted_mean(vals, w_rep[msk]):.4f} ({int(msk.sum())} targets)")
+        lines.append(f"  {fm}: {R.weighted_mean(vals, w_rep[msk]):.4f} ({int(msk.sum())} targets)"
+                     + ("  [HELD OUT: never trained]" if holdout and fm == holdout["family"] else ""))
+    if holdout:
+        held = (fam == holdout["family"]) & is_tr
+        kept = ~held & is_tr
+        lines += ["", f"Held-out family {holdout['family']} (transfer: probes on an embedding "
+                      f"never trained on it) vs the families trained, by prefix size m "
+                      f"({sel_label.split(',')[0]}):"]
+        for m in ladder:
+            r2m = sel[per_key][pos[m]]
+            lines.append(f"  m {m:>3}: held out {R.weighted_mean(r2m[held], w_rep[held]):.4f} "
+                         f"({int(held.sum())} targets)   trained "
+                         f"{R.weighted_mean(r2m[kept], w_rep[kept]):.4f} ({int(kept.sum())})")
+        lines.append(f"  Prefixes wider than this run's {n_loss} training targets are not all "
+                     "constrained by its loss (D2); transfer_report.py compares rotations at "
+                     "the widest ladder prefix every rotation constrains.")
     lines += ["", "Training (in-sample: each fold's probe scored on its own fit rows, not held "
                   "out -- the generalization-gap analog of run_coordinate_baseline.py's "
                   "leave-one-out training number; alpha selected independently for this side):"]

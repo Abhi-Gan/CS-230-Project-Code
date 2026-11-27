@@ -324,3 +324,43 @@ Claude Code should automatically track AI usage for us to disclose here:
   documented, the new `--input-kind raw` option). PR #62.
 - Uploaded the new combined-cache MLP run to S3
   (`s3://cs-230-data/runs/20261126-161928-mlp-split-w286g1-pruned-ef2c3b/`).
+
+## 2026-11-26 — Claude (Opus 5.5, claude.ai), Cathy
+
+- Reviewed the repo, issues and Abhi's HGI/POI notebook for context, and proposed the
+  held-out-family protocol now recorded in D17 (rotations, the comparison width m*, the
+  comparisons and the reading rule). Flagged that under pruning every rotation trains
+  fewer than D = 128 targets (71/118/111), which led to comparing at m* = 64 rather than
+  m = 128. Cathy approved implementing it; the protocol was fixed before any
+  held-out-family run.
+- Added `run_mlp.py --holdout-family F` (`target_variants.holdout_weights`): F's loss
+  weights set to 0 in the training and early-stopping loss, F kept in the evaluation set;
+  recorded in the run's settings (only when used, so existing runs and the tuning sweep's
+  reuse matching are unchanged), run id and `run_info.json`. Guards so rotations can't be
+  mixed with all-families runs in `compare_runs.py`, `compare_inputs.py`,
+  `capacity_sweep.py` and `ceiling_check.py`.
+- Wrote `transfer_report.py` (D17's table, paired jackknife SEs, reading rule, curves,
+  headline variables, per-variable max-|rho| analysis with table-resampled intervals, SVG
+  plot) and its refusals.
+- Tests: `test_transfer.py` (11; every reported number against a hand computation on
+  hand-made run artifacts, 13 refusals, the Spearman and bootstrap statistics against
+  scipy and a reference loop, the data-path rule) and `test_mlp.py` H1-H7 (end to end on a
+  synthetic repo with a flat cache: three rotations, ridge and the report; permuting the
+  held-out family's values leaves every trained weight and every epoch's loss
+  bit-identical, while the same permutation changes the all-families model; an --all run
+  from another machine). Existing suites unchanged and passing.
+- Mutation checks: 17 deliberate breaks of the new safeguards, all caught. Two only after
+  strengthening a test: T2 couldn't tell the smallest from the largest rotation count,
+  and H2 missed an early-stopping loss that ignored the loss weights (with 3 epochs the
+  restored epoch happened not to change), now caught by comparing every epoch's losses.
+  Not covered by a mutation: `run_mlp.py`'s refusal when none of F's targets is in the
+  evaluation set (unreachable with the synthetic fixture).
+- Audit pass (Cathy asked for a full re-check): found that the per-variable step read
+  --all's recorded data paths, which for a run made on another machine don't exist, so it
+  fell back to the repo's default MIND cache and crashed with a raw traceback when the
+  files didn't load. It now reads the paths the local rotations recorded first and
+  refuses cleanly (tests T6, A4, H7; A4 confirmed failing on the old code). Also aligned
+  the report's table columns and fixed stale comments and docs (the Global rule, D17's D13
+  reading, the plot description, test runtimes).
+- Updated D17, D2 and the Global rule in `docs/design-decisions.md`, `docs/README.md` and
+  the modeling README. Nothing was run on the real data.
