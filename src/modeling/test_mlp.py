@@ -11,9 +11,11 @@ pruned variant), that the model learns a known signal, and run_mlp.py end to end
 small synthetic repo (dry run, full run, partial run, outputs that recompute, the inner
 set made of whole PUMAs, the training-target variants and their refusals,
 compare_runs.py on two real runs), the full-information model (D3) and its scoring, and
-run_mlp.py --full-info plus ceiling_check.py end to end.
+run_mlp.py --full-info plus ceiling_check.py end to end, and the held-out-family rotations
+(D17: run_mlp.py --holdout-family, the embedding's invariance to the held-out family's
+values, transfer_report.py on real runs, and the other tools' refusals to mix them).
 
-Run from anywhere (about a minute): python src/modeling/test_mlp.py
+Run from anywhere (about four minutes on a laptop CPU): python src/modeling/test_mlp.py
 Exits 1 if any test fails. Never touches data/.
 """
 from __future__ import annotations
@@ -545,11 +547,265 @@ def runner_tests(tmp: Path):
        rc != 0 and "nested widths" in log and rc2 != 0 and "ladder width" in log2, log + log2)
 
 
+def holdout_tests(tmp: Path):
+    """H1-H6: run_mlp.py --holdout-family and transfer_report.py end to end (D17), on the
+    kind of input the project now uses (a flat cache with a manifest kind, --input-kind raw),
+    in a repo of their own so their runs never meet runner_tests' run globs."""
+    import h5py
+    import test_modeling as TM
+    from scipy.stats import spearmanr
+    rp = TM.Repo(tmp / "repo_ho")
+    code = rp.root / "src" / "modeling"
+    code.mkdir(parents=True)
+    for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py",
+              "run_common.py", "target_variants.py", "compare_runs.py", "ceiling_check.py",
+              "compare_inputs.py", "capacity_sweep.py", "transfer_report.py", "predict_tracts.py",
+              "run_poi_baseline.py"):
+        shutil.copy(HERE / f, code / f)
+    v = pd.read_csv(rp.acs / "variables.csv")          # a headline subtotal, as in runner_tests
+    v["is_headline"] = v["variable_id"].eq("M_001")
+    v = pd.concat([v, pd.DataFrame([dict(variable_id="T1_SUB", table="T1", family="demographics",
+                                         kind="rate", transform="rate", is_target=False,
+                                         is_headline=True)])], ignore_index=True)
+    v.to_csv(rp.acs / "variables.csv", index=False)
+    t = pd.read_parquet(rp.acs / "acs_tracts_filtered.parquet")
+    t["T1_SUB"] = t["T1_002"] * 0.5
+    t.to_parquet(rp.acs / "acs_tracts_filtered.parquet", index=False)
+    split_path = TM.write_split(rp, rp.root / "split.parquet")
+    ta = TM.write_analysis(rp, split_path)              # T2_002 pruned; 4 training targets
+    src = np.load(rp.mind / "mind_cache.npz")
+    flat = rp.root / "data" / "processed" / "flat"; flat.mkdir(parents=True)
+    cache = flat / "flat_cache.npz"
+    np.savez(cache, geoid=src["geoid"], embedding=src["embedding"], lat=src["lat"], lon=src["lon"],
+             manifest=json.dumps({"kind": "flat_test"}))
+    # the same tracts with demographics' values (both leaves and the subtotal) permuted
+    shuf = rp.root / "data" / "processed" / "ACS_shuffled"; shuf.mkdir(parents=True)
+    ts = t.copy()
+    perm = np.random.default_rng(11).permutation(len(ts))
+    for c in ("T1_002", "T1_003", "T1_SUB"):
+        ts[c] = ts[c].to_numpy()[perm]
+    ts.to_parquet(shuf / "acs_tracts_filtered.parquet", index=False)
+    shutil.copy(rp.acs / "BUILD_INFO.txt", shuf / "BUILD_INFO.txt")
+    runs = rp.root / "runs_ho"
+    base = ["--split-file", str(split_path), "--input-kind", "raw", "--cache", str(cache),
+            "--hidden", "32", "--dim", "8", "--max-epochs", "3", "--patience", "2",
+            "--batch-size", "64", "--probe-widths", "ladder", "--out-root", str(runs)]
+
+    def run(script, *extra):
+        args = (base if script == "run_mlp.py" else []) + list(map(str, extra))
+        r = subprocess.run([sys.executable, script, *args], cwd=code, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def new_run(script, *extra):
+        before = set(runs.iterdir()) if runs.exists() else set()
+        rc, log = run(script, *extra)
+        made = sorted(set(runs.iterdir()) - before) if runs.exists() else []
+        return rc, log, (made[0] if rc == 0 and len(made) == 1 else None)
+
+    def weights(run_dir):
+        out = []
+        for f in sorted((run_dir / "checkpoints").glob("fold*.weights.h5")):
+            with h5py.File(f, "r") as h:
+                h.visititems(lambda n, o: out.append(np.array(o)) if isinstance(o, h5py.Dataset)
+                             else None)
+        return out
+
+    def max_dw(a, b):
+        wa, wb = weights(a), weights(b)
+        if len(wa) != len(wb) or not wa:
+            return float("inf")
+        return max(float(np.abs(x - y).max()) for x, y in zip(wa, wb))
+
+    rc0, log0, all_dir = new_run("run_mlp.py")
+    ho, logs = {}, log0
+    for fam in ("demographics", "economic", "housing"):
+        rc, log, d = new_run("run_mlp.py", "--holdout-family", fam)
+        ho[fam] = d
+        logs += log
+    good = all_dir is not None and all(ho.values())
+    if good:
+        a = ho["demographics"] / "artifacts"
+        info = json.loads((a / "run_info.json").read_text())
+        info0 = json.loads((all_dir / "artifacts" / "run_info.json").read_text())
+        sc = np.load(a / "scores.npz")
+        sel = R.select(sc["SSE"], sc["SST"])
+        tid = list(sc["target_ids"])
+        lw = dict(zip(tid, sc["loss_weights"]))
+        r2 = dict(zip(tid, sel["r2_heldout_fold"][-1]))
+        rep = (a / "report.txt").read_text()
+        good = ("-heldout-demographics-" in ho["demographics"].name
+                and info["holdout_family"] == "demographics"
+                and info["settings"]["holdout_family"] == "demographics"
+                and "holdout_family" not in info0["settings"] and info0["holdout_family"] is None
+                and info["holdout"]["n_zeroed"] == 2
+                and sorted(info["holdout"]["zeroed_ids"]) == ["T1_002", "T1_003"]
+                and info["n_targets_in_loss"] == info0["n_targets_in_loss"] - 2 == 2
+                and lw["T1_002"] == lw["T1_003"] == lw["T1_SUB"] == 0
+                and lw["M_001"] == lw["pop_density"] == 1
+                and np.isfinite(r2["T1_002"]) and np.isfinite(r2["T1_003"])
+                and set(tid) == set(np.load(all_dir / "artifacts" / "scores.npz")["target_ids"])
+                and "HELD OUT" in rep and "Held-out family demographics" in rep
+                and json.loads((ho["housing"] / "artifacts" / "run_info.json").read_text())
+                ["holdout"]["zeroed_ids"] == ["pop_density"])     # T2_002 was already pruned
+    ok("H1 --holdout-family: the family's targets get loss weight 0 (the rest unchanged), stay "
+       "scored with the same evaluation set, and the run records it (settings, run id, zeroed "
+       "targets, training-target count; an already-pruned target isn't counted as held out); "
+       "an all-families run's settings carry no holdout key", good, logs[-3000:])
+
+    rc1, log1, ho_shuf = new_run("run_mlp.py", "--holdout-family", "demographics",
+                                 "--tracts", shuf / "acs_tracts_filtered.parquet")
+    rc2, log2, all_shuf = new_run("run_mlp.py", "--tracts", shuf / "acs_tracts_filtered.parquet")
+    good = all(x is not None for x in (ho_shuf, all_shuf, all_dir, ho["demographics"]))
+    detail = log1[-1500:] + log2[-1500:]
+    if good:
+        d_ho = max_dw(ho["demographics"], ho_shuf)
+        d_all = max_dw(all_dir, all_shuf)
+        s_a, s_b = (np.load(d / "artifacts" / "scores.npz") for d in (ho["demographics"], ho_shuf))
+        fam_of = dict(zip(v["variable_id"], v["family"]))
+        dem = np.array([fam_of[x] == "demographics" for x in s_a["target_ids"]])
+        # the losses per epoch, early-stopping loss included: identical means the held-out
+        # family can't move the stopping decision either, even where the best epoch happens
+        # to be the same (with 3 epochs it usually is)
+        lg = [pd.read_csv(d / "artifacts" / "training_log.csv")[["fold", "epoch", "train_loss",
+                                                                  "inner_loss"]]
+              for d in (ho["demographics"], ho_shuf, all_dir, all_shuf)]
+        good = (d_ho == 0.0 and d_all > 1e-4 and lg[0].equals(lg[1]) and not lg[2].equals(lg[3])
+                and np.array_equal(s_a["SSE"][..., ~dem], s_b["SSE"][..., ~dem], equal_nan=True)
+                and not np.allclose(s_a["SSE"][..., dem], s_b["SSE"][..., dem], equal_nan=True))
+        detail = (d_ho, d_all, lg[0].compare(lg[1]) if lg[0].shape == lg[1].shape else "shapes")
+    ok("H2 the held-out family can't shape the embedding: permuting its values leaves every "
+       "trained weight bit-identical (all folds), every epoch's training and early-stopping "
+       "loss identical, and every other target's scores unchanged, while the same permutation "
+       "changes the all-families model and its losses (the test can tell)", good, detail)
+
+    def settings(*extra):   # stdout only: TensorFlow logs to stderr
+        r = subprocess.run([sys.executable, "run_mlp.py", *base, *map(str, extra), "--print-settings"],
+                           cwd=code, capture_output=True, text=True)
+        return json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else None
+    s0, s1 = settings(), settings("--holdout-family", "economic")
+    r_fi = run("run_mlp.py", "--holdout-family", "economic", "--full-info")
+    r_ex = run("run_mlp.py", "--holdout-family", "economic", "--exclude-family", "economic")
+    r_un = run("run_mlp.py", "--holdout-family", "transport")
+    ok("H3 --print-settings carries holdout_family only when given (so the tuning sweep can't "
+       "reuse a held-out run for an all-families plan, and older runs still match); refuses "
+       "--full-info, the same family excluded, and an unknown family",
+       s0 is not None and "holdout_family" not in s0 and s1 == dict(s0, holdout_family="economic")
+       and r_fi[0] != 0 and "full-information" in r_fi[1]
+       and r_ex[0] != 0 and "nothing would measure transfer" in r_ex[1]
+       and r_un[0] != 0 and "matches no loaded target family" in r_un[1],
+       (s0, s1, r_fi[1][-300:], r_ex[1][-300:], r_un[1][-300:]))
+
+    rcr, logr, ridge_dir = new_run("run_poi_baseline.py", "--split-file", split_path, "--cache",
+                                   cache, "--out-root", runs)
+    good = ridge_dir is not None and all(ho.values()) and all_dir is not None
+    detail = logr[-2000:]
+    if good:
+        tro = rp.root / "transfer_out"
+        r = subprocess.run([sys.executable, "transfer_report.py", "--all", all_dir,
+                            *sum((["--holdout", ho[f]] for f in ho), []), "--ridge", ridge_dir,
+                            "--out-root", tro, "--n-boot", "200"],
+                           cwd=code, capture_output=True, text=True)
+        arts = sorted(tro.glob("*-transfer-*/artifacts"))
+        good = r.returncode == 0 and len(arts) == 1
+        detail = r.stdout[-2000:] + r.stderr[-2000:]
+    if good:
+        S = pd.read_csv(arts[0] / "transfer_summary.csv").set_index("family")
+        P = pd.read_csv(arts[0] / "transfer_per_target.csv").set_index("variable_id")
+        info = json.loads((arts[0] / "run_info.json").read_text())
+        # the held-out run's own scores at m* = 2 (rotations train 2, 3 and 3 targets)
+        sc = np.load(ho["demographics"] / "artifacts" / "scores.npz")
+        sel = R.select(sc["SSE"], sc["SST"])
+        ids = list(sc["target_ids"])
+        i2 = list(sc["widths"]).index(2)
+        want = np.mean([sel["r2_heldout_fold"][i2][ids.index(x)] for x in ("T1_002", "T1_003")])
+        # max |rho| from first principles: the training tracts of the split, raw columns
+        # (Spearman is unchanged by the log transform; log(<= 0) is missing, as in data.py)
+        sp = pd.read_parquet(split_path)
+        tt = t.merge(sp[["GEOID", "split"]], on="GEOID")
+        tt = tt[tt["split"] == "train"]
+        tr_cols = {"M_001": np.log(tt["M_001"].where(tt["M_001"] > 0)),
+                   "pop_density": np.log(tt["pop_density"].where(tt["pop_density"] > 0))}
+        rhos = {}
+        for c, y in tr_cols.items():
+            m = y.notna() & tt["T1_002"].notna()
+            rhos[c] = abs(spearmanr(tt["T1_002"][m], y[m]).statistic)
+        best = max(rhos, key=rhos.get)
+        good = (info["m_star"] == 2 and set(S.index) == {"demographics", "economic", "housing"}
+                and not info["provisional"]
+                and np.isclose(S.loc["demographics", "r2_heldout"], want, atol=1e-12)
+                and np.isclose(P.loc["T1_002", "max_abs_rho_training"], rhos[best], atol=1e-12)
+                and P.loc["T1_002", "argmax_training_target"] == best
+                and "T1_SUB" not in P.index and "Per variable" in (arts[0] / "report.txt").read_text())
+        detail = (S.loc["demographics", "r2_heldout"], want, P.loc["T1_002"].to_dict(), rhos)
+    ok("H4 transfer_report.py on real runs: three rotations and ridge on the same flat cache; "
+       "m* = 2; the held-out R^2 equals the rotation's own scores at m*; max |rho| (and which "
+       "training target attains it) equals a first-principles Spearman on the split's training "
+       "tracts; the evaluation-only subtotal isn't a per-variable row", good, detail)
+
+    rc_cr, out_cr = run("compare_runs.py", "--main", all_dir, "--variant", ho["demographics"],
+                        "--targets-csv", ta / "targets.csv", "--headline", rp.root / "none.csv")
+    rc_ci, out_ci = run("compare_inputs.py", "--a", all_dir, "--b", ho["demographics"])
+    rc_cs, out_cs = run("capacity_sweep.py", all_dir, ho["demographics"], "--out-dir",
+                        rp.root / "sweep_ho")
+    ok("H5 the other tools refuse to mix a held-out run with an all-families one: "
+       "compare_runs.py (D12's decision set would include transfer), compare_inputs.py and "
+       "capacity_sweep.py (they differ in training targets, not only in what's compared)",
+       rc_cr != 0 and "held-out-family run" in out_cr and rc_ci != 0 and "holds out family" in out_ci
+       and rc_cs != 0 and "holds out family" in out_cs,
+       out_cr[-400:] + out_ci[-400:] + out_cs[-400:])
+
+    rc_t, out_t = run("transfer_report.py", "--all", all_dir, "--holdout", ho["demographics"],
+                      "--holdout", ho_shuf if ho_shuf else ho["demographics"], "--ridge",
+                      ridge_dir if ridge_dir else all_dir, "--no-correlation", "--out-root",
+                      rp.root / "transfer_refused")
+    ok("H6 transfer_report.py refuses a rotation run on other data than --all (here the "
+       "permuted tract file: a different SHA-256)", rc_t != 0 and "tract file" in out_t, out_t[-600:])
+
+    # H7: the real situation -- --all made on a teammate's machine (its recorded absolute
+    # paths don't exist here), rotations made locally: the report must still load the data,
+    # through the rotations' paths, and give the same per-variable numbers as H4
+    good, detail = all_dir is not None and ridge_dir is not None and all(ho.values()), ""
+    if good:
+        moved = rp.root / "runs_elsewhere" / all_dir.name
+        shutil.copytree(all_dir, moved)
+        ip = moved / "artifacts" / "run_info.json"
+        inf = json.loads(ip.read_text())
+        for k in ("tracts", "variables", "cache"):
+            inf["data"][k] = "/Users/someone/project/" + Path(inf["data"][k]).name
+        inf["data"]["split"]["path"] = "/Users/someone/project/split.parquet"
+        ip.write_text(json.dumps(inf))
+        tro2 = rp.root / "transfer_out_elsewhere"
+        r = subprocess.run([sys.executable, "transfer_report.py", "--all", moved,
+                            *sum((["--holdout", ho[f]] for f in ho), []), "--ridge", ridge_dir,
+                            "--out-root", tro2, "--n-boot", "200"],
+                           cwd=code, capture_output=True, text=True)
+        a2 = sorted(tro2.glob("*-transfer-*/artifacts"))
+        a1 = sorted((rp.root / "transfer_out").glob("*-transfer-*/artifacts"))
+        good = r.returncode == 0 and len(a2) == 1 and len(a1) == 1
+        detail = r.stdout[-1500:] + r.stderr[-1500:]
+        if good:
+            p1 = pd.read_csv(a1[0] / "transfer_per_target.csv")
+            p2 = pd.read_csv(a2[0] / "transfer_per_target.csv")
+            used = json.loads((a2[0] / "run_info.json").read_text())["correlation_data"]
+            # resolve before comparing: on macOS the temp folder is /var/..., a symlink to
+            # /private/var/..., and run_mlp.py records its default paths resolved
+            checks = {"same per-variable numbers as H4": p1.equals(p2),
+                      "no other-machine path used": "/Users/someone" not in json.dumps(used),
+                      "the rotations' tract file used": Path(used["tracts"]).resolve()
+                      == (rp.acs / "acs_tracts_filtered.parquet").resolve()}
+            good = all(checks.values())
+            detail = {"failed": [k for k, v in checks.items() if not v], "paths used": used}
+    ok("H7 an --all run from another machine (its recorded paths don't exist here) works: the "
+       "correlation step reads the files the local rotations recorded, and every per-variable "
+       "number matches H4's", good, detail)
+
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="mlp_test_"))
     try:
         unit_tests()
         runner_tests(tmp)
+        holdout_tests(tmp)
     except Exception:
         RESULTS.append(False)
         print(f"FAIL crashed after {NAMES[-1] if NAMES else 'setup'}:\n" + traceback.format_exc())

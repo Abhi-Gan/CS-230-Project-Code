@@ -16,7 +16,7 @@ never be committed.)
 | `correlogram.py` | Residual correlogram by neighbor rank, and the k rule (U4) |
 | `buffer_correlogram.py` | Chooses U4's buffer k (`build_splits.py --buffer-k`) from D8's out-of-fold residuals (#28) |
 | `mlp.py` | The Matryoshka MLP (D1, D2, D7); fits on the split file's fit tracts and stops early on its stop tracts (D14) |
-| `run_mlp.py` | Trains it on the split file's folds and scores the embedding with ridge probes (U5), like the baseline; `--train-targets` picks the training-target variant (D12(b); default `main`, the pruned design); `--input-kind` is `mind` (default), `hgi`, or `raw` (any other flat cache, e.g. a hand-built combined one -- width read from the cache's own array, no MIND-style chunk penalty) |
+| `run_mlp.py` | Trains it on the split file's folds and scores the embedding with ridge probes (U5), like the baseline; `--train-targets` picks the training-target variant (D12(b); default `main`, the pruned design); `--input-kind` is `mind` (default), `hgi`, or `raw` (any other flat cache, e.g. a hand-built combined one -- width read from the cache's own array, no MIND-style chunk penalty); `--holdout-family F` is a held-out-family rotation (D17: F gets loss weight 0 but stays scored) |
 | `predict_tracts.py` | Per-tract predictions for a finished `run_mlp.py` run (error maps, area/density correlation, worst-case tracts) -- reuses the run's own saved checkpoints and `mlp.py`'s `predict()`, so it can't drift from what the run actually did |
 | `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
 | `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
@@ -25,9 +25,11 @@ never be committed.)
 | `run_tuning_sweep.py` | D11's sequential tuning: learning rate -> dropout -> weight decay -> D6's 11 input configurations, each stage's winner (by `capacity_sweep.py`) fixed for the next; reuses runs whose settings match |
 | `compare_inputs.py` | Compares two runs of the same model that differ only in their input cache (e.g. single vs multi-point MIND, D10's switch gate), paired over folds |
 | `compare_runs.py` | Compares a comparison run with the main-design run: paired jackknife over folds, D12's decision rule |
+| `transfer_report.py` | The held-out-family analysis (D17): each rotation's embedding on the family it never trained on, against ridge on the same input and the all-families embedding, at the widest prefix every rotation constrains; paired jackknife SEs, the fixed reading rule, per-variable transfer against max \|Spearman rho\| with the training targets |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
 | `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py` |
 | `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
+| `test_transfer.py` | Offline tests of `transfer_report.py` (every number against a hand computation, every refusal) and of the held-out loss weights; no TensorFlow |
 
 ## Before a run
 
@@ -318,6 +320,47 @@ the kept training targets (the decision set) and the headline variables, and use
 paired jackknife over folds. A comparison replaces the main design only if it wins on
 the decision set by more than one paired SE and a second seed pair agrees.
 
+**Held-out family (D17).** One run per family, each the main model with that family's
+loss weights set to 0, plus the all-families run and plain ridge on the same input:
+
+    python run_mlp.py --split-file ... <the all-families run's exact arguments>
+    for F in demographics economic housing; do
+        python run_mlp.py --split-file ... <the same arguments> --holdout-family $F
+    done
+    python run_poi_baseline.py --split-file ... --cache <the same cache>
+    python transfer_report.py --all ../../data/runs/<all-families run> \
+        --holdout ../../data/runs/<...-heldout-demographics-...> \
+        --holdout ../../data/runs/<...-heldout-economic-...> \
+        --holdout ../../data/runs/<...-heldout-housing-...> \
+        --ridge ../../data/runs/<ridge run on the same cache>
+
+`run_transfer_d17.sh` does all of it in one job, on EC2 or anywhere with the aws CLI:
+downloads the inputs, checks them by SHA-256 against Abhi's 11/26 all-families run (it
+stops before training if any differs), runs the five jobs on the one machine, writes the
+report and uploads every run, plus its logs to `s3://cs-230-data/runs/<UTC>-d17-logs/`:
+
+    source .venv/bin/activate
+    tmux new -s d17 'bash src/modeling/run_transfer_d17.sh; sudo shutdown -h now'
+
+`--holdout-family F` zeroes F's weights in the training and the early-stopping loss, so F
+can't shape the embedding (`test_mlp.py` H2 checks it: permuting F's values leaves every
+weight and every epoch's loss bit-identical); F stays in the evaluation set, so the probes
+score transfer. It is not `--exclude-family`, which also stops scoring F. The family is
+stored in the run's settings, so the tuning sweep never reuses a rotation as an
+all-families run, and `compare_runs.py`, `compare_inputs.py`, `capacity_sweep.py` and
+`ceiling_check.py` refuse to mix a rotation with an all-families run.
+
+`transfer_report.py` checks that each rotation is the all-families run with only F's loss
+weights changed (settings, split, folds, cache, tract file, variables, target analysis
+and variant all equal), and that ridge read the same cache on the buffered folds. It
+compares at m*, the widest ladder prefix no wider than every rotation's training-target
+count (64 under pruning: 71/118/111), because wider prefixes have directions no
+rotation's loss checks (D2). The reading rule is fixed in D17. The per-variable
+correlation loads the data the runs were made on (and refuses local files whose SHA-256
+differs); `--no-correlation` skips it. Outputs: `report.txt`, `transfer_summary.csv`,
+`transfer_curves.csv`, `transfer_per_target.csv`, `transfer.svg`, `run_info.json`, in
+`data/runs/<UTC>-transfer-<id>/artifacts/`.
+
 ## HGI tract embeddings on EC2
 
 Run these commands from the repository root on EC2. Download the
@@ -412,7 +455,8 @@ enter through the existing buffered-fold Matryoshka runner.
     python test_modeling.py        # ridge, loader, correlogram, the baseline runner
     python test_mlp.py             # needs TensorFlow
     python test_compare_runs.py
+    python test_transfer.py        # transfer_report.py's numbers and refusals
 
-Offline, about a minute each; they write only to a temporary folder. The central test (R1)
+Offline, about a minute each (`test_mlp.py` about four); they write only to a temporary folder. The central test (R1)
 compares every R^2 against a direct solve on the actual rows. Each guard was also checked
 by breaking it on purpose and confirming a test fails.

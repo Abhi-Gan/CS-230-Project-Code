@@ -85,7 +85,8 @@ def load(path: Path, kind: str) -> dict:
             "widths": sc["widths"].astype(int) if "widths" in sc.files else None,
             "ids": sc["target_ids"].astype(str), "eval_only": sc["eval_only"].astype(bool),
             "headline": sc["headline"].astype(bool), "weights": sc["weights"].astype(float),
-            "folds": sc["folds"], "info": info}
+            "folds": sc["folds"], "info": info,
+            "holdout_family": (info.get("settings") or {}).get("holdout_family")}
 
 
 def pooled(sse, sst, keep):
@@ -125,6 +126,11 @@ def check_same(ref, other):
                          "different split file?)")
     if not np.allclose(ref["weights"], other["weights"]):
         raise CheckError(f"{other['path']} and {ref['path']} used different report weights")
+    ha, hb = ref.get("holdout_family"), other.get("holdout_family")
+    if ha != hb:  # D17: one trains on a family the other only scores
+        raise CheckError(f"{ref['path']} holds out family {ha or '(none)'} and {other['path']} "
+                         f"{hb or '(none)'}: they differ in their training targets; compare "
+                         "held-out-family rotations with transfer_report.py")
 
 
 def main(argv=None):
