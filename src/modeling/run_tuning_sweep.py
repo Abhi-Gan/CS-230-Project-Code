@@ -11,7 +11,8 @@ capacity_sweep.py states for that setting (fixed in advance):
                   (7 widths at gamma 1; gamma 3,   gamma within 1 SE of its family's
                   10, 100, 1000 at full width)     best, then the higher of the two)
 
-Everything else stays at run_mlp.py's defaults (hidden 512,512 from the capacity sweep)
+Everything else stays at run_mlp.py's defaults (D11's results: hidden 512,512, lr 1e-3,
+dropout 0.3, weight decay 1e-2, width 128; give the old ones to repeat the sweep as run)
 plus any extra run_mlp.py arguments given here; a tuned flag given here (e.g. --lr) is
 only the starting value, until its stage replaces it. All runs use the split file's 5
 PUMA-grouped folds with fold buffers.
@@ -115,8 +116,16 @@ def main(argv=None):
             sys.exit(f"run_tuning_sweep: run_mlp.py refused {extra}:\n{r.stdout}{r.stderr}")
         return canon(json.loads(r.stdout.strip().splitlines()[-1]))
 
+    kind = next((passthrough[i + 1] for i, a in enumerate(passthrough[:-1]) if a == "--input-kind"),
+                next((a.split("=", 1)[1] for a in passthrough if a.startswith("--input-kind=")), "mind"))
+    if "input" in stages and kind != "mind":
+        sys.exit(f"run_tuning_sweep: the input stage tunes MIND's width/gamma; with --input-kind "
+                 f"{kind} leave it out (--stages lr,dropout,weight_decay)")
     if "input" in stages and "input" not in values:
-        width = int(json.loads(settings_for([]))["width"])
+        # D6's grid over the whole cache, not up to run_mlp.py's default width (128 after
+        # this sweep); a --width given here sets the cache width instead
+        given = any(a == "--width" or a.startswith("--width=") for a in passthrough)
+        width = int(json.loads(settings_for([]))["width"]) if given else R.MIND_EDGES[-1]
         values["input"] = [(int(w), float(g)) for w, g in R.d6_configs(width)]
     for st in stages:
         values.setdefault(st, DEFAULT_VALUES.get(st))

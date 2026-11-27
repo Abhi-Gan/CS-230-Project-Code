@@ -198,9 +198,11 @@ def svg_plot(rows, chosen, best, groups, vary, path: Path):
                 f'height="{py(g["thr"]) - top:.1f}" fill="#4c78a8" fill-opacity="0.12"/>',
                 f'<line x1="{x0:.1f}" x2="{x1:.1f}" y1="{py(g["thr"]):.1f}" y2="{py(g["thr"]):.1f}" '
                 'stroke="#4c78a8" stroke-dasharray="5 4"/>',
-                # left end, just inside the band: point labels sit to the right of their points
-                f'<text x="{x0 + 6:.1f}" y="{py(g["thr"]) - 6:.1f}" text-anchor="start" '
-                'fill="#4c78a8" font-size="11">best - 1 SE</text>']
+                # inside the band, at its left end (capacity plot) or right end (categorical,
+                # where the left end can hold a selected point's tag)
+                f'<text x="{(x1 - 6) if cat else (x0 + 6):.1f}" y="{py(g["thr"]) - 6:.1f}" '
+                f'text-anchor="{"end" if cat else "start"}" fill="#4c78a8" '
+                'font-size="11">best - 1 SE</text>']
     out += [f'<line x1="{L}" x2="{L}" y1="{T}" y2="{H - Bm}" stroke="#333"/>',
             f'<line x1="{L}" x2="{W - Rm}" y1="{H - Bm}" y2="{H - Bm}" stroke="#333"/>']
     for t in np.linspace(ylo, yhi, 5):
@@ -208,9 +210,12 @@ def svg_plot(rows, chosen, best, groups, vary, path: Path):
         out.append(f'<line x1="{L - 4}" x2="{L}" y1="{py(t):.1f}" y2="{py(t):.1f}" stroke="#333"/>')
     if cat:
         for i, r in enumerate(rows):
+            # input: the penalty family is all full width, so its ticks show gamma alone
+            tick = (f"g{r['gamma']:g}" if vary == "input" and r["gamma"] != 1 else r["label"])
             out.append(f'<text x="{px(x[i]):.1f}" y="{H - Bm + 18}" text-anchor="middle">'
-                       f'{r["label"]}</text>')
-        xlab = {"input": "input configuration (width, gamma)", "lr": "learning rate",
+                       f'{tick}</text>')
+        xlab = {"input": "input: MIND width at gamma 1 | gamma at full width",
+                "lr": "learning rate",
                 "weight_decay": "weight decay"}.get(vary, vary)
     else:
         for k in range(int(np.floor(xlo)), int(np.ceil(xhi)) + 1):

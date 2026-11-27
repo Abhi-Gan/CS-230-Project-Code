@@ -210,7 +210,16 @@ Claude Code should automatically track AI usage for us to disclose here:
   input rule) and wrote `run_tuning_sweep.py` (D11's sequential stages, reusing runs with
   matching settings via the new `run_mlp.py --print-settings`). Tests U16 and E12. The
   team chose to run D11's tuning next; the stage values and rules were proposed by Claude
-  and are recorded in D11 (step 2c). Not yet run on real data.
+  and are recorded in D11 (step 2c).
+- (11/24) Anthony ran the tuning sweep on EC2; Claude recomputed every stage's selection
+  locally (same results), added paired comparisons against full width, fixed overlapping
+  plot labels, and recorded the result in D11 (w128, dropout 0.3, weight decay 1e-2).
+- (11/25) The team adopted the tuned settings; Claude made them `run_mlp.py`'s defaults and
+  made the tuning sweep's input stage always search the whole MIND width.
+- (11/25) Claude proposed and built `reliability_ceiling.py` (D11 step 2d): each target's
+  R^2 ceiling from the ACS standard errors, on the scores' own folds and SST, set against
+  runs, with tests U17 (synthetic noise of known size) and E13 (hand computation, refusals).
+  The estimator and the reading rule are recorded in D11; not yet run on real data.
 
 ## 2026-11-25 — Claude Code (Sonnet 5), Abhi
 
