@@ -36,7 +36,7 @@ made are tracked as GitHub issues (U1-U6).
 | D14 Buffer size k (U4) | Residual correlogram, cutoff 0.1, on every tract outside the held-out PUMAs; k = 8; the same buffer around every CV fold and early-stopping set |
 | D15 Headline variables (U1) | 18 (6 per family) by fixed rules: missingness incl. coded medians, reliability, redundancy, Moran's I thirds, breadth-first tables; subtotals scored as evaluation-only targets |
 | D16 Dimensions vs. smoothness | Dims-to-90% against Moran's I over the kept training targets; Spearman, partial on reliability, tables resampled |
-| D17 Family split | Main model trains every family; held-out-family rotations (protocol fixed 11/26, before any run): loss weight 0 on one family, probes at the widest prefix every rotation constrains (64 under pruning), against ridge on the same input |
+| D17 Family split | Main model trains every family; held-out-family rotations (protocol fixed 11/26, before any run): loss weight 0 on one family, probes at the widest prefix every rotation constrains (64 under pruning), against ridge on the same input. Result 11/27: all three beat ridge (+0.035 to +0.041 R², 84-91% of the all-families R² retained) |
 
 ## A. Output embedding
 
@@ -612,4 +612,53 @@ where census signal saturates (D2). (D10's check is settled: see its result.)
   - *Code:* `src/modeling/run_mlp.py --holdout-family F` and
     `src/modeling/transfer_report.py` (refuses rotations that differ from the
     all-families run in anything but the held-out family's loss weights); tests in
-    `test_transfer.py` and `test_mlp.py` (H1-H7). Not yet run on the real data.
+    `test_transfer.py` and `test_mlp.py` (H1-H7); the whole job is
+    `src/modeling/run_transfer_d17.sh`. First run on the real data 11/27 (below).
+- **Result (11/27/2026, validation folds; the protocol above, unchanged).** One job
+  (`run_transfer_d17.sh`) on `cs-230-gpu`, seed 0, the POI + HGI-64 input (286-d) and
+  the settings of Abhi's 11/26 all-families run. Its inputs matched that run by SHA-256,
+  and its all-families run reproduced it exactly (0.3803 ± 0.0017 at m = 128, D6 metric
+  0.2942). $m^* = 64$ (the rotations train 71, 118 and 111 targets).
+  - *Transfer at $m^*$* (held-out embedding vs ridge on the full input, ± jackknife SE;
+    differences paired): demographics (79 targets) 0.2609 ± 0.0019 vs 0.2264 ± 0.0021,
+    **+0.0346 ± 0.0014**; economic (32) 0.3883 ± 0.0032 vs 0.3473 ± 0.0032,
+    **+0.0410 ± 0.0016**; housing (39) 0.4075 ± 0.0043 vs 0.3714 ± 0.0038,
+    **+0.0361 ± 0.0016**. All three **beat ridge**, by 23-26 paired SEs: a 64-d
+    embedding never trained on a family predicts it better than linear access to the
+    whole 286-d input.
+  - *Retention:* against the all-families embedding at $m^*$ (0.3070, 0.4271, 0.4850),
+    85.0%, 90.9% and 84.0% (differences -0.0460 ± 0.0016, -0.0387 ± 0.0014,
+    -0.0776 ± 0.0019).
+  - *Cost to the families still trained:* none. Holding out demographics, economic or
+    housing changed the others by +0.0046 ± 0.0006, +0.0017 ± 0.0004 and
+    +0.0002 ± 0.0006. A plausible reason for the small gains: fewer targets share the
+    64 dimensions (demographics is 79 of the 150).
+  - *Beyond $m^*$:* from 64 to 128 the held-out curves still rise (+0.006, +0.010,
+    +0.016) while the all-families curves are flat (+0.001 to +0.002), consistent with
+    the unconstrained directions that set $m^*$.
+  - *Per variable:* transfer $R^2$ rises with the variable's highest |Spearman rho| with
+    a training target: Spearman +0.660 [+0.394, +0.847] (demographics, 7 tables),
+    +0.734 [+0.293, +0.913] (economic, 7 tables), +0.829 [+0.526, +0.906] (housing, 11
+    tables); 2000 table resamples, seed 0.
+  - *D13 reading: disagreement.* Adjusted Rand index with Option B -0.013 (permutation
+    p = 0.84; sensitivity, fixed in advance: reliable targets only -0.009, complete
+    linkage 0.053). The clustering puts 24 of the 26 tables in one cluster; only B25034
+    (year structure built) and B08303 (travel time to work) stand apart, so the tables
+    share one dominant factor rather than separating by topic. By D13's rule, these are
+    results on transfer across topic groups that share that factor, not across
+    uncorrelated groups, which fits the per-variable correlations.
+  - *Caveats:* one seed; jackknife over 5 folds; validation folds only; the input and
+    settings were chosen with every family trained. "Beats ridge" shows the trained
+    nonlinear embedding beats linear access to the same input; it does not separate
+    what the other families' supervision taught from nonlinearity alone (an
+    untrained-network embedding would, as a check added after these results, labeled
+    so).
+  - *Runs (on S3):* all families `20261127-202308-mlp-split-w286g1-pruned-875b34`;
+    held out `20261127-202651-...-heldout-demographics-0460e5`,
+    `20261127-203012-...-heldout-economic-0088a8`,
+    `20261127-203341-...-heldout-housing-1b4510`; ridge
+    `20261127-203705-poi_distance_hgi-beda7e`; report
+    `20261127-203708-transfer-7a6f22`; logs `20261127-202247-d17-logs`.
+  - *If the main design changes* (input, settings or target variant), edit `ARGS` and
+    `REF` in `run_transfer_d17.sh` and rerun it (about 15 min on `cs-230-gpu`); the
+    report refuses runs whose settings don't match.
