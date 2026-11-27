@@ -347,6 +347,62 @@ def oof_predictions(X: np.ndarray, Y: np.ndarray, rows: np.ndarray, folds: np.nd
     return P
 
 
+def fit_predict(X: np.ndarray, Y: np.ndarray, fit_rows: np.ndarray, pred_rows: np.ndarray,
+                config, alpha_index: np.ndarray, alphas=ALPHAS, plain: bool = False) -> np.ndarray:
+    """One ridge fit per target on fit_rows only, and its predictions for pred_rows: the
+    same model cross_validate and oof_predictions fit (features standardized with all
+    the fit rows, chunk-scaled unless plain; intercept unpenalized; each target fit on
+    the fit rows where it is observed). For a final refit on the whole training pool,
+    scored once on rows it never saw (D9, #49): Y[pred_rows] is never read.
+    config: (width, gamma); plain=True for inputs that aren't MIND (gamma must be 1).
+    alpha_index: (V,), the alpha for each target (e.g. select()'s all-fold choice); -1
+    leaves that target NaN. Returns P (len(pred_rows), V); NaN where alpha_index is -1 or
+    the target has fewer than 2 observed fit rows."""
+    fit_rows, pred_rows = np.asarray(fit_rows), np.asarray(pred_rows)
+    w, gamma = config
+    if plain:
+        if not (1 <= w <= X.shape[1]) or gamma != 1:
+            raise ValueError(f"plain configs need 1 <= width <= {X.shape[1]} and gamma 1; got {config}")
+    else:
+        chunk_edges(w)
+        if w > X.shape[1]:
+            raise ValueError(f"config width {w} exceeds the input width {X.shape[1]}")
+    alpha_index = np.asarray(alpha_index)
+    if alpha_index.shape != (Y.shape[1],):
+        raise ValueError(f"alpha_index must be (V,) = ({Y.shape[1]},), got {alpha_index.shape}")
+    if np.intersect1d(fit_rows, pred_rows).size:
+        raise ValueError("fit and prediction rows overlap")
+    alphas = np.asarray(alphas, dtype=float)
+    Yf = Y[fit_rows]
+    Y0 = np.where(np.isnan(Yf), 0.0, Yf)
+    n, s, G, XY, sy, _ = _sums(X, fit_rows, Y0)
+    lo, hi = _minmax(X, fit_rows)
+    sd = fold_sd(n, s, G, lo, hi)
+    a = 1.0 / sd[:w] if plain else (1.0 / sd[:w]) * chunk_scale(w, gamma)
+    P = np.full((len(pred_rows), Y.shape[1]), np.nan)
+    Xp = X[pred_rows, :w].astype(np.float64)
+    for T, miss in missingness_patterns(Yf):
+        n_m, s_m, G_m, _, _, _ = _sums(X, fit_rows[miss])
+        nR, sR, GR = n - n_m, s - s_m, G - G_m
+        if nR < 2:
+            continue
+        xbar = sR / nR
+        C = GR - nR * np.outer(xbar, xbar)
+        ybar = sy[T] / nR
+        b = XY[:, T] - np.outer(xbar, sy[T])
+        A = a[:, None] * C[:w, :w] * a[None, :]
+        lam, Q = np.linalg.eigh(A)
+        lam = np.clip(lam, 0.0, None)
+        u = Q.T @ (a[:, None] * b[:w])
+        Xc = Xp - xbar[:w]
+        ai = alpha_index[T]
+        for k in np.unique(ai[ai >= 0]):
+            cols = np.flatnonzero(ai == k)
+            coef = a[:, None] * (Q @ (u[:, cols] / (lam + alphas[k])[:, None]))
+            P[:, T[cols]] = ybar[cols] + Xc @ coef
+    return P
+
+
 # ---------------------------------------------------------------------------------------
 # selection and summaries
 # ---------------------------------------------------------------------------------------

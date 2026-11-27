@@ -28,7 +28,7 @@ made are tracked as GitHub issues (U1-U6).
 | D6 Input selection | 1-SE rule within two families, on PUMA-grouped validation |
 | D7 Input regularization | Chunk rescaling by $\gamma^{-j/2}$ + AdamW; $\gamma$ sweep always run |
 | D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$; IDW result (11/25): validation 0.162 vs ridge's ~0.17, within noise; training (leave-one-out) 0.36, a large train/val gap pointing at geographic extrapolation, not MIND specifically |
-| D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split |
+| D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split. Protocol for #49 fixed 11/27 (before any held-out result): ridge on the same input added as a required baseline; each method's settings from its own CV run; one refit on the whole training pool; run once (`heldout_eval.py`) |
 | D10 Point per tract | 2020 population-weighted centroid; multi-point tested 11/20, not adopted (+0.0001 R^2) |
 | D11 Staging | Time one run; tune sequentially with all families trained (D17) |
 | D12 Loss weighting | Uniform across targets; main design trains on the pruned targets (comparisons: all 389, reliability-weighted); pruned targets never scored; inverse-variance deferred |
@@ -232,6 +232,49 @@ made are tracked as GitHub issues (U1-U6).
   and are not in the milestone report's remaining-work plan. Criterion (i)-(iii) remain
   open per issue #20 (optional); until that's resolved, treat these specific baselines
   as out of scope for the final report rather than pending work.
+- **Protocol for #49 (fixed 11/27, before any held-out-PUMA result).** Built and tested;
+  run once, when the team decides the model is final.
+  - *Amendment:* plain ridge on the model's own input (POI + HGI-64) joins the required
+    baselines. After the input switch, beating ridge on MIND and IDW says little about
+    the model; beating ridge on the same input does. "Beats" must hold against all
+    three; criterion (iv) holds when it does.
+  - *Run once.* Nothing is chosen from held-out results. If a bug is found after the
+    run, the fix and the rerun are both reported (`--rerun-reason`).
+  - *Every setting comes from each method's own CV run*, chosen on the CV folds by the
+    primary metric (held-out-fold selection):
+    - our model: the frozen main design (POI + HGI-64; 512,512; dropout 0.3; weight
+      decay 1e-2; lr 1e-3; pruned; seed 0), CV run
+      `20261127-202308-mlp-split-w286g1-pruned-875b34`. Size: the ladder width with
+      the highest CV primary metric (ties: the smaller). Probes: alpha per target at that
+      width, the run's all-fold choice. Epochs: the median of its CV folds' best epochs.
+      The probes' alpha can't be re-chosen by CV on the refit model: its embedding has
+      seen every training tract's labels, so CV there would favor too little shrinkage.
+    - chunked-penalty ridge on full MIND: the gamma, among D8's at full width, with the
+      highest CV primary metric (ties: the first); alpha per target there.
+    - ridge on the same input: alpha per target. IDW: k per target, power 1 (D8).
+  - *Refit on the whole training pool* (68,810 tracts; buffer tracts never used): our
+    model trains exactly that many epochs (`mlp.train_fold(fixed_epochs=...)`; the split
+    file defines no early-stopping set for a full-pool fit), then ridge probes on its
+    first m dimensions; the ridge baselines fit once (`ridge_cp.fit_predict`, which never
+    reads the held-out targets); IDW predicts from each held-out tract's k nearest
+    training-pool tracts.
+  - *Metric:* per target, pooled R^2 over the held-out tracts, SST around their own mean
+    (as in CV, so the two compare), on the model's scale; primary: the equal-weight mean
+    over the 18 headline variables (D15).
+  - *"Beats":* (a) a paired PUMA-block bootstrap (the held-out PUMAs resampled with
+    replacement, 2000 times, seed 0; the same draws for every method): the 95%
+    percentile interval of ours minus the baseline lies above zero; and (b) the primary
+    metric within each Census region favors ours in at least 3 of the 4 (a region with
+    no held-out tract counts against). Both, for each baseline.
+  - *Reported, not required:* the CV-to-held-out gap per method; the mean over all scored
+    targets and by family; the primary metric by distance from each held-out tract to
+    its nearest training-pool tract (quartiles). The held-out-family transfer is not
+    repeated on the held-out PUMAs; D17 stands on CV.
+  - *Code:* `src/modeling/heldout_eval.py` (`--check` verifies every input and prints the
+    plan without reading a held-out target; `--final` runs it), the EC2 job
+    `run_heldout_eval.sh` (prepares and checks; evaluates only with `--final`); tests in
+    `test_heldout.py` and `test_mlp.py` (X1-X5), among them that every method's held-out
+    predictions are bit-identical whatever the held-out targets are.
 
 ## D. Representative points
 

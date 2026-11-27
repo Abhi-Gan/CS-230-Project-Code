@@ -388,3 +388,12 @@ Claude Code should automatically track AI usage for us to disclose here:
   report's numbers, read them by D17's fixed rule (all three families beat ridge) and
   D13's (disagreement: transfer across topic groups sharing one dominant factor), and
   drafted D17's result entry, the report's table and paragraph, and the PR comment.
+- (11/27) #49, the held-out-PUMA evaluation (D9), built but not run. Claude proposed the
+  protocol (now in D9: ridge on the same input as a third required baseline, each
+  method's settings from its own CV run, one refit on the whole training pool for the
+  median CV best epoch count, the R^2 convention, the bootstrap and region rule) and
+  Cathy approved it; the protocol was fixed before any held-out result. Claude wrote
+  `heldout_eval.py`, `ridge_cp.fit_predict`, `mlp.train_fold(fixed_epochs=...)` and the
+  EC2 job `run_heldout_eval.sh`; tests `test_heldout.py` (11) and `test_mlp.py` X1-X5,
+  including that every method's held-out predictions are bit-identical whatever the
+  held-out targets are. The EC2 job was tested against a stand-in for the aws CLI.
