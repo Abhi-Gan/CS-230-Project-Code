@@ -364,3 +364,13 @@ Claude Code should automatically track AI usage for us to disclose here:
   reading, the plot description, test runtimes).
 - Updated D17, D2 and the Global rule in `docs/design-decisions.md`, `docs/README.md` and
   the modeling README. Nothing was run on the real data.
+- (11/26, after Cathy ran the tests on her Mac) H7 failed there: macOS temp folders sit
+  behind a symlink (/var -> /private/var) and run_mlp.py records its default paths
+  resolved, so H7's plain path comparison failed although both named the same file. Fixed
+  the test to compare resolved paths (reproduced on Linux with a symlinked TMPDIR: fails
+  before, passes after); the code under test was unchanged.
+- (11/26) The laptop download of the 529 MB tract file failed, so the D17 runs moved to
+  EC2: wrote `src/modeling/run_transfer_d17.sh` (download, SHA-256 check against Abhi's
+  reference run, the five runs, the report, uploads, logs always uploaded). Tested end
+  to end against a stand-in for the aws CLI on synthetic data, including a changed input
+  (stops before training) and a missing one (stops at the download).

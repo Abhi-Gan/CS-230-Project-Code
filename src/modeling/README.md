@@ -334,6 +334,14 @@ loss weights set to 0, plus the all-families run and plain ridge on the same inp
         --holdout ../../data/runs/<...-heldout-housing-...> \
         --ridge ../../data/runs/<ridge run on the same cache>
 
+`run_transfer_d17.sh` does all of it in one job, on EC2 or anywhere with the aws CLI:
+downloads the inputs, checks them by SHA-256 against Abhi's 11/26 all-families run (it
+stops before training if any differs), runs the five jobs on the one machine, writes the
+report and uploads every run, plus its logs to `s3://cs-230-data/runs/<UTC>-d17-logs/`:
+
+    source .venv/bin/activate
+    tmux new -s d17 'bash src/modeling/run_transfer_d17.sh; sudo shutdown -h now'
+
 `--holdout-family F` zeroes F's weights in the training and the early-stopping loss, so F
 can't shape the embedding (`test_mlp.py` H2 checks it: permuting F's values leaves every
 weight and every epoch's loss bit-identical); F stays in the evaluation set, so the probes
