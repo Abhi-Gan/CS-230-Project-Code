@@ -787,9 +787,14 @@ def holdout_tests(tmp: Path):
             p1 = pd.read_csv(a1[0] / "transfer_per_target.csv")
             p2 = pd.read_csv(a2[0] / "transfer_per_target.csv")
             used = json.loads((a2[0] / "run_info.json").read_text())["correlation_data"]
-            good = (p1.equals(p2) and "/Users/someone" not in json.dumps(used)
-                    and Path(used["tracts"]) == rp.acs / "acs_tracts_filtered.parquet")
-            detail = used
+            # resolve before comparing: on macOS the temp folder is /var/..., a symlink to
+            # /private/var/..., and run_mlp.py records its default paths resolved
+            checks = {"same per-variable numbers as H4": p1.equals(p2),
+                      "no other-machine path used": "/Users/someone" not in json.dumps(used),
+                      "the rotations' tract file used": Path(used["tracts"]).resolve()
+                      == (rp.acs / "acs_tracts_filtered.parquet").resolve()}
+            good = all(checks.values())
+            detail = {"failed": [k for k, v in checks.items() if not v], "paths used": used}
     ok("H7 an --all run from another machine (its recorded paths don't exist here) works: the "
        "correlation step reads the files the local rotations recorded, and every per-variable "
        "number matches H4's", good, detail)
