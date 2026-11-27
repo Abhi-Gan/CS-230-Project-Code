@@ -15,7 +15,7 @@ run_mlp.py --full-info plus ceiling_check.py end to end, and the held-out-family
 (D17: run_mlp.py --holdout-family, the embedding's invariance to the held-out family's
 values, transfer_report.py on real runs, and the other tools' refusals to mix them).
 
-Run from anywhere (about four minutes on a laptop CPU): python src/modeling/test_mlp.py
+Run from anywhere (four or five minutes on a laptop CPU): python src/modeling/test_mlp.py
 Exits 1 if any test fails. Never touches data/.
 """
 from __future__ import annotations

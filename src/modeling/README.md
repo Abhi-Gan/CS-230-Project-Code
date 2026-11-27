@@ -28,7 +28,7 @@ never be committed.)
 | `transfer_report.py` | The held-out-family analysis (D17): each rotation's embedding on the family it never trained on, against ridge on the same input and the all-families embedding, at the widest prefix every rotation constrains; paired jackknife SEs, the fixed reading rule, per-variable transfer against max \|Spearman rho\| with the training targets |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
 | `reliability_ceiling.py` | How much R^2 is left to win: each target's ceiling from the ACS standard errors (the R^2 of a model that knows every true value), on the scores' own folds, against any runs (D11 step 2d) |
-| `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py` |
+| `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py`, `reliability_ceiling.py` (U17, E13), and the held-out-family rotations with `transfer_report.py` on real runs (H1-H7) |
 | `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
 | `test_transfer.py` | Offline tests of `transfer_report.py` (every number against a hand computation, every refusal) and of the held-out loss weights; no TensorFlow |
 
@@ -486,6 +486,6 @@ enter through the existing buffered-fold Matryoshka runner.
     python test_compare_runs.py
     python test_transfer.py        # transfer_report.py's numbers and refusals
 
-Offline, about a minute each (`test_mlp.py` about four); they write only to a temporary folder. The central test (R1)
+Offline, about a minute each (`test_mlp.py` four or five); they write only to a temporary folder. The central test (R1)
 compares every R^2 against a direct solve on the actual rows. Each guard was also checked
 by breaking it on purpose and confirming a test fails.
