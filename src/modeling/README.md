@@ -28,6 +28,8 @@ never be committed.)
 | `transfer_report.py` | The held-out-family analysis (D17): each rotation's embedding on the family it never trained on, against ridge on the same input and the all-families embedding, at the widest prefix every rotation constrains; paired jackknife SEs, the fixed reading rule, per-variable transfer against max \|Spearman rho\| with the training targets |
 | `test_modeling.py` | Offline tests: every ridge R^2 and out-of-fold prediction against a direct solve; the correlogram and its pool; loader guards; end-to-end runs |
 | `reliability_ceiling.py` | How much R^2 is left to win: each target's ceiling from the ACS standard errors (the R^2 of a model that knows every true value), on the scores' own folds, against any runs (D11 step 2d) |
+| `dims_to_90.py` | Dims-to-90% per variable from one or more `run_mlp.py` runs (one per seed): seed stability as Kendall tau (#52, criterion (iii), bar 0.6), Spearman and partial Spearman against Moran's I (#47, D16), and #20's proposed autocorrelation control; table-resampling intervals |
+| `test_dims_to_90.py` | Offline tests of `dims_to_90.py` (hand cases, planted curves end to end, every refusal); no TensorFlow, seconds |
 | `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py`, `reliability_ceiling.py` (U17, E13), and the held-out-family rotations with `transfer_report.py` on real runs (H1-H7) |
 | `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
 | `test_transfer.py` | Offline tests of `transfer_report.py` (every number against a hand computation, every refusal) and of the held-out loss weights; no TensorFlow |
@@ -339,6 +341,25 @@ SE, by family, each run's gap and share, the noisiest targets), `per_target.csv`
 `summary.json` and `ceiling_vs_r2.svg`. It bounds sampling noise only: what MIND can't
 see lowers the reachable R^2 further.
 
+**Dimensions needed, seed stability and smoothness (#52, #47, D16).** Dims-to-90% is
+the smallest probe width m whose validation R^2 reaches 90% of the variable's best over
+every m; it needs runs made with `--probe-widths all` (the default). Give one run per
+seed, same configuration otherwise (it refuses anything else, and held-out-family runs).
+CPU only, under a minute; on EC2:
+
+    cd src/modeling
+    python dims_to_90.py --split-file ../../data/processed/splits/splits.parquet \
+        --run ../../data/runs/<main run, seed 0> --run ../../data/runs/<same, --seed 1>
+    aws s3 cp ../../data/runs/ s3://cs-230-data/runs/ --recursive --exclude "*" \
+        --include "*-dims-to-90/*"
+
+`report.txt` gives (1) Kendall tau-b between the seeds' dims-to-90% with a 95% interval
+from resampling whole tables, against #20's bar of 0.6; (2) Spearman(dims-to-90%,
+Moran's I) and the partial Spearman given reliability, over the geometric mean across
+seeds; (3) #20's proposed control: the residual SD of log2 dims-to-90% after regressing
+on Moran's I, against the seed-to-seed SD (a ratio above 1 passes). Also
+`per_target.csv`, `summary.json` and `dims_vs_moran.svg`. Read (2) only if (1) passes.
+
 **Comparing variants** (the decision rule is fixed in D12):
 
     python compare_runs.py --main ../../data/runs/<main (pruned) run> \
@@ -475,8 +496,6 @@ enter through the existing buffered-fold Matryoshka runner.
 
 ## Not here yet
 
-- the dimensions-vs-smoothness analysis script (D16; Moran's I per target is already in
-  the target analysis);
 - the held-out-PUMA evaluation (used once, at the end).
 
 ## Tests
@@ -485,6 +504,7 @@ enter through the existing buffered-fold Matryoshka runner.
     python test_mlp.py             # needs TensorFlow
     python test_compare_runs.py
     python test_transfer.py        # transfer_report.py's numbers and refusals
+    python test_dims_to_90.py      # dims_to_90.py, seconds
 
 Offline, about a minute each (`test_mlp.py` four or five); they write only to a temporary folder. The central test (R1)
 compares every R^2 against a direct solve on the actual rows. Each guard was also checked

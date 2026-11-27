@@ -549,6 +549,16 @@ where census signal saturates (D2). (D10's check is settled: see its result.)
 - **Model and folds:** whichever design D12(b) selects; CV folds for the milestone.
 - **Open:** success criterion (iii)'s "autocorrelation control" is not yet defined; it
   needs a definition before the final report.
+- **Code (11/27):** `src/modeling/dims_to_90.py`. Dims-to-90% over every probe width
+  (`--probe-widths all`, m = 1..D), held-out-fold alpha selection, the run's scored
+  training targets. Reads, before any result: (1) seed stability (#52): Kendall tau-b
+  between two seeds of the same configuration, trusted if tau >= 0.6 (#20); (2) the
+  Spearman and partial Spearman above, on the geometric mean over seeds, 95% intervals
+  from 2000 table resamples (seed 0); (3) #20's proposed control, made concrete: OLS of
+  log2 dims-to-90% on Moran's I across variables; criterion (iii) holds if the residual
+  SD exceeds the seed-to-seed SD (each seed's log2 dims-to-90% about the seeds' mean,
+  pooled over variables). (3) uses #20's wording and is still the team's to confirm; (2)
+  is read only if (1) passes. Not yet run on the real runs.
 
 ### D17. Family split (held-out family)
 

@@ -388,3 +388,15 @@ Claude Code should automatically track AI usage for us to disclose here:
   report's numbers, read them by D17's fixed rule (all three families beat ridge) and
   D13's (disagreement: transfer across topic groups sharing one dominant factor), and
   drafted D17's result entry, the report's table and paragraph, and the PR comment.
+
+## 2026-11-27 — Claude Code (Opus 5.5), Anthony
+
+- Reviewed the open issues with Anthony and recommended #52 (seed stability) then #47
+  (dims-to-90% vs Moran's I) before the one-time held-out-PUMA evaluation (#49).
+- Wrote `src/modeling/dims_to_90.py` (dims-to-90% per variable from `run_mlp.py` runs;
+  Kendall tau between seeds against #20's 0.6 bar; Spearman and partial Spearman against
+  Moran's I with table-resampling intervals; #20's proposed autocorrelation control made
+  concrete as residual SD vs seed-to-seed SD) and `src/modeling/test_dims_to_90.py`
+  (22 tests: hand cases, planted curves end to end, every refusal). Documented it in the
+  modeling README and D16. Nothing was run on the real data; the reading of the results
+  and the confirmation of criterion (iii)'s definition are the team's.
