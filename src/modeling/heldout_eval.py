@@ -83,6 +83,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import ridge_cp as R  # noqa: E402
 import transfer_report as TR  # noqa: E402  (run loading, provenance, first_existing)
+from run_ridge_baseline import git_commit  # noqa: E402
 
 REPO_ROOT = HERE.parents[1]
 METHODS = ("ours", "ridge_input", "ridge_mind", "idw")
@@ -94,6 +95,18 @@ EARTH_KM = 6371.0088
 
 class EvalError(RuntimeError):
     pass
+
+
+def git_dirty():
+    """True if the code folder has uncommitted changes (then the commit alone doesn't
+    identify the code that ran); None if git isn't available."""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "status", "--porcelain", "--", "."], cwd=HERE,
+                           capture_output=True, text=True, timeout=10)
+        return bool(r.stdout.strip()) if r.returncode == 0 else None
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------------------
@@ -419,6 +432,7 @@ def main(argv=None):
 
     ids = runs["mlp"]["ids"]
     hl = runs["mlp"]["headline"]
+    commit, dirty = git_commit(), git_dirty()
     regions = ds.tracts["region"].to_numpy(dtype=str)[held]
     pumas = ds.tracts["puma_id"].to_numpy(dtype=str)[held]
     plan = [f"Held-out-PUMA evaluation (D9, #49): {'FINAL' if args.final else 'check only'}",
@@ -434,7 +448,9 @@ def main(argv=None):
             f"  data: {len(train):,} training-pool tracts; {len(held):,} held-out tracts in "
             f"{len(set(pumas))} PUMAs; by region: "
             + ", ".join(f"{g} {int((regions == g).sum())}" for g in sorted(set(regions))),
-            f"  {int(hl.sum())} headline variables (the primary metric); {len(ids)} targets scored"]
+            f"  {int(hl.sum())} headline variables (the primary metric); {len(ids)} targets scored",
+            f"  code: commit {commit or 'unknown'}"
+            + {True: " WITH UNCOMMITTED CHANGES", False: " (no uncommitted changes)", None: ""}[dirty]]
     if args.check:
         print("\n".join(plan) + "\n\nChecks passed. No held-out target was read. Run with "
               "--final for the evaluation (once).")
@@ -540,6 +556,7 @@ def main(argv=None):
             "selections": {m: {k: (v.tolist() if isinstance(v, np.ndarray) else v)
                                for k, v in sel[m].items()} for m in METHODS},
             "settings": runs["mlp"]["settings"], "n_boot": args.n_boot, "seed": args.seed,
+            "git_commit": commit, "git_uncommitted_changes": dirty,
             "criterion_iv_met": met, "rerun_reason": args.rerun_reason}
     (out / "run_info.json").write_text(json.dumps(info, indent=1, default=str) + "\n")
     print(text)

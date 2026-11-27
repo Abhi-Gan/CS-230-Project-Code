@@ -984,6 +984,7 @@ def heldout_eval_tests(tmp: Path):
                 and flog["inner_loss"].isna().all()
                 and "Criterion (iv):" in rep and "regions won" in rep
                 and (a / "checkpoints" / "final.weights.h5").exists()
+                and "git_commit" in info and "git_uncommitted_changes" in info and "code: commit" in rep
                 and pd.read_csv(a / "regions.csv")["region"].tolist() == list(H.CENSUS_REGIONS))
         detail = (summ.to_dict(), recomputed, info["selections"]["ours"]["epochs"], best, len(flog))
     ok("X2 --final: every method refit and scored once; the report's numbers recompute from "
