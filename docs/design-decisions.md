@@ -458,6 +458,24 @@ where census signal saturates (D2). (D10's check is settled: see its result.)
   distributions, may discard some signal, and leaves pruned tables' cells not summing to
   1; the all-targets comparison measures whether that matters. The write-up states the
   departure.
+- **Result (11/27, POI+HGI-64 combined input, D11's locked configuration, no
+  re-tuning):** both comparisons tested against the pruned main design
+  (`compare_runs.py`, paired jackknife, seed 0):
+
+  | variant | D6 curve height diff (paired SE) | R^2 at m=128 diff (paired SE) |
+  |---|---|---|
+  | all (389 targets) | -0.0072 (-20.0 SE) | -0.0009 (-3.2 SE) |
+  | reliability-weighted | -0.0010 (-3.4 SE) | +0.0008 (+2.5 SE) |
+
+  `all` loses decisively on every metric -- training on unreliable/rare targets dilutes
+  the embedding with noise. `reliability` is mixed: worse on the decision metric (D6
+  curve height) but better specifically at the full embedding width (m=128). Neither
+  clears "beats the main design by more than 1 paired SE" on the pre-registered decision
+  metric, so by the rule above, pruning stays -- decisively for `all`, and without
+  needing a second seed for either, since the first-seed bar (beat by >1 SE) was never
+  cleared. Runs: main `20261126-161928-mlp-split-w286g1-pruned-ef2c3b`; variants
+  `20261127-195736-mlp-split-w286g1-all-c30141` and
+  `20261127-200511-mlp-split-w286g1-reliability-428093`.
 
 ## G. Target families
 
