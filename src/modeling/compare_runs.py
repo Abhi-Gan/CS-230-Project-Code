@@ -67,6 +67,10 @@ def load_run(path: Path) -> dict:
                            "comparisons need every fold")
     sel = R.select(sc["SSE"], sc["SST"])
     info = json.loads((p / "run_info.json").read_text()) if (p / "run_info.json").exists() else {}
+    if (info.get("settings") or {}).get("holdout_family"):
+        raise CompareError(f"{path} is a held-out-family run (D17): its held-out family is "
+                           "scored but never trained, so D12's decision set would mix transfer "
+                           "into the comparison; use transfer_report.py for rotations")
     return {"path": str(path), "sse": sel["heldout_sse"], "sst": sel["heldout_sst"],
             "widths": sc["widths"].astype(int), "ids": sc["target_ids"].astype(str),
             "eval_only": (sc["eval_only"].astype(bool) if "eval_only" in sc.files
