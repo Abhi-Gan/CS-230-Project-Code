@@ -38,6 +38,7 @@ import ridge_cp as R  # noqa: E402
 import run_mlp as RM  # noqa: E402
 import ceiling_check as CC  # noqa: E402
 import capacity_sweep as CS  # noqa: E402
+import reliability_ceiling as RC  # noqa: E402
 
 RESULTS, NAMES = [], []
 
@@ -248,6 +249,31 @@ def unit_tests():
        cd == 2 and cl == 1 and [g["winner"] for g in gi] == [1, 4] and ci == 4 and bi == 3,
        (cd, cl, ci, bi, [g["winner"] for g in gi]))
 
+    # U17: the reliability ceiling on synthetic tracts with known noise: true values
+    # mu ~ N(0, 1), SEs from 0.3 to 1.2 (so E[SE^2] = 0.63), y = mu + noise. The ceiling
+    # should be Var(mu) / Var(y) = 1 / 1.63 and the oracle's (predicting mu) pooled R^2
+    # the same; dropping 30% of the SEs (imputed) barely moves it; 60% gives no ceiling.
+    rng = np.random.default_rng(7)
+    n, K = 60000, 5
+    mu = rng.normal(size=(n, 2))
+    se = rng.uniform(0.3, 1.2, size=(n, 2))
+    y = mu + rng.normal(size=(n, 2)) * se
+    folds = rng.integers(0, K, n)
+    fn = RC.fold_noise(y, se, folds, K)
+    c, cov = RC.ceilings(fn)
+    sse = np.stack([((y - mu)[folds == f] ** 2).sum(0) for f in range(K)])
+    oracle = CC.pooled(sse, fn["sst"], np.ones(K, bool))
+    se2 = se.copy()
+    se2[rng.uniform(size=n) < 0.3, 0] = np.nan
+    se2[rng.uniform(size=n) < 0.6, 1] = np.nan
+    c2, cov2 = RC.ceilings(RC.fold_noise(y, se2, folds, K))
+    ok("U17 reliability ceiling: matches Var(mu)/Var(y) and the oracle's pooled R^2 on known "
+       "noise; missing SEs are imputed (30% missing: same ceiling), and under half coverage "
+       "gives none",
+       np.allclose(c, 1 / 1.63, atol=0.01) and np.allclose(c, oracle, atol=0.01)
+       and abs(c2[0] - c[0]) < 0.01 and np.isnan(c2[1]) and np.isclose(cov2[0], 0.7, atol=0.01),
+       (c, oracle, c2, cov2))
+
     ok("U10 d6_auc is the curve's average height over log2 m (hand computation)",
        np.isclose(RM.d6_auc([1, 2, 4, 8], [0.1, 0.2, 0.4, 0.4], (1, 2, 4, 8)),
                   ((0.1 + 0.2) / 2 + (0.2 + 0.4) / 2 + (0.4 + 0.4) / 2) / 3))
@@ -260,7 +286,7 @@ def runner_tests(tmp: Path):
     code.mkdir(parents=True)
     for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py",
               "run_common.py", "target_variants.py", "compare_runs.py", "ceiling_check.py", "compare_inputs.py",
-              "capacity_sweep.py", "run_tuning_sweep.py"):
+              "capacity_sweep.py", "run_tuning_sweep.py", "reliability_ceiling.py"):
         shutil.copy(HERE / f, code / f)
     # a headline subtotal that isn't a training target: scored, never trained on (D15)
     v = pd.read_csv(rp.acs / "variables.csv")
@@ -540,6 +566,60 @@ def runner_tests(tmp: Path):
         ok("E12 run_tuning_sweep.py: the lr stage reuses the matching E2 run (trains 1), its "
            "best is fixed for the input stage, which reuses the lr winner at 256:1 (trains 2); "
            "tables, plots and summary written", good, r9.stdout[-3000:] + r9.stderr[-3000:])
+
+    # E13: reliability_ceiling.py against the E2 run, with SE columns added to the tracts:
+    # T1_002 SE 0.05 everywhere, T1_003 the same but missing in 30% (imputed), M_001 10% of
+    # the value (0.1 on the log scale), the subtotal mostly missing (no ceiling),
+    # pop_density none (no ceiling)
+    if arts:
+        tp = rp.acs / "acs_tracts_filtered.parquet"
+        orig = pd.read_parquet(tp)
+        t = orig.copy()
+        rng = np.random.default_rng(5)
+        t["T1_002_se"] = 0.05
+        t["T1_003_se"] = np.where(rng.uniform(size=len(t)) < 0.3, np.nan, 0.05)
+        t["M_001_se"] = 0.1 * t["M_001"]
+        t["T1_SUB_se"] = np.where(rng.uniform(size=len(t)) < 0.7, np.nan, 0.01)
+        t.to_parquet(tp, index=False)
+        out = rp.root / "ceiling"
+        r10 = subprocess.run([sys.executable, str(code / "reliability_ceiling.py"), "--split-file",
+                              str(split_path), "--run", str(arts[0].parent), "--out-dir", str(out)],
+                             cwd=code, capture_output=True, text=True)
+        good = r10.returncode == 0
+        if good:
+            per = pd.read_csv(out / "per_target.csv").set_index("variable_id")
+            sp = pd.read_parquet(split_path).set_index("GEOID")
+            tt = t.assign(fold=t["GEOID"].map(sp["cv_fold"]), split=t["GEOID"].map(sp["split"]))
+            tt = tt[tt["split"] == "train"]
+
+            def hand(col, se2, log=False):
+                noise = sst = 0.0
+                for _, g in tt.groupby("fold"):
+                    yy = g[col].astype(float)
+                    yy = np.log(yy.where(yy > 0)) if log else yy
+                    yy = yy.dropna()
+                    sst += ((yy - yy.mean()) ** 2).sum()
+                    noise += len(yy) * se2
+                return 1 - noise / sst
+            rep = (out / "report.txt").read_text()
+            good = (np.isclose(per.loc["T1_002", "ceiling"], hand("T1_002", 0.0025))
+                    and np.isclose(per.loc["T1_003", "ceiling"], hand("T1_003", 0.0025))
+                    and np.isclose(per.loc["M_001", "ceiling"], hand("M_001", 0.01, log=True))
+                    and np.isnan(per.loc["pop_density", "ceiling"])
+                    and np.isnan(per.loc["T1_SUB", "ceiling"])
+                    and "Weighted mean ceiling" in rep and "no ceiling: pop_density" in rep
+                    and (out / "ceiling_vs_r2.svg").read_text().startswith("<svg")
+                    and json.loads((out / "summary.json").read_text())["n_with_ceiling"] == 3)
+        bad_split = TM.write_split(rp, rp.root / "split4.parquet", n_folds=4)
+        r11 = subprocess.run([sys.executable, str(code / "reliability_ceiling.py"), "--split-file",
+                              str(bad_split), "--run", str(arts[0].parent), "--out-dir",
+                              str(rp.root / "ceiling_bad")], cwd=code, capture_output=True, text=True)
+        orig.to_parquet(tp, index=False)
+        ok("E13 reliability_ceiling.py: per-target ceilings match a hand computation (constant "
+           "SE, imputed SEs, a logged median's SE / value); targets without SEs get none; the "
+           "run's SST check passes; a run on other folds is refused",
+           good and r11.returncode != 0 and "folds differ" in r11.stderr,
+           r10.stdout[-3000:] + r10.stderr[-3000:] + r11.stderr[-1500:])
 
     rc, log = run("--width", "100")
     rc2, log2 = run("--dim", "12")

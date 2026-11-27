@@ -17,9 +17,9 @@ embedding out. TensorFlow/Keras, the framework in requirements.txt.
     optimizer: AdamW, one uniform decoupled weight decay on all kernels (biases excluded;
            D7)
 
-v0 choices the notes leave open (all command-line options in run_mlp.py): hidden layers
-1024-1024, dropout 0.1, learning rate 1e-3, weight decay 1e-4, batch 512. D11 tunes the
-learning rate first; the final report should also try a few depths and widths.
+Defaults (all command-line options in run_mlp.py), chosen by D11's sweeps with rules fixed
+in advance: hidden layers 512-512 (capacity sweep), learning rate 1e-3, dropout 0.3, weight
+decay 1e-2, MIND width 128 at gamma 1 (tuning sweep); batch 512.
 
 Early stopping: on the fold's early-stopping set from the split file (build_splits.py,
 D14): whole PUMAs of the other folds, about 8% of their tracts, with their own buffer, so
@@ -78,7 +78,7 @@ def target_transform(Y: np.ndarray, rows: np.ndarray):
 
 class MatryoshkaMLP(keras.Model):
     def __init__(self, n_targets: int, hidden=(512, 512), dim: int = 128, ladder=LADDER,
-                 dropout: float = 0.1, **kw):
+                 dropout: float = 0.3, **kw):
         super().__init__(**kw)
         if max(ladder) > dim:
             raise ValueError(f"ladder {ladder} goes beyond the embedding width {dim}")
@@ -101,7 +101,7 @@ class FullInfoMLP(keras.Model):
     """MIND -> hidden layers -> all targets, no bottleneck (D3). call() returns
     (last hidden layer, [predictions]) so train_fold treats it as a one-head ladder."""
 
-    def __init__(self, n_targets: int, hidden=(512, 512), dropout: float = 0.1, **kw):
+    def __init__(self, n_targets: int, hidden=(512, 512), dropout: float = 0.3, **kw):
         super().__init__(**kw)
         if not hidden:
             raise ValueError("the full-information MLP needs at least one hidden layer")
@@ -132,9 +132,9 @@ def _batches(n, size, rng=None):
         yield idx[a:a + size]
 
 
-def train_fold(X, Y, u, fit_rows, stop_rows, *, width=3072, gamma=1.0, scale_fn,
-               hidden=(512, 512), dim=128, ladder=LADDER, dropout=0.1, lr=1e-3,
-               weight_decay=1e-4, batch_size=512, max_epochs=100, patience=10,
+def train_fold(X, Y, u, fit_rows, stop_rows, *, width=128, gamma=1.0, scale_fn,
+               hidden=(512, 512), dim=128, ladder=LADDER, dropout=0.3, lr=1e-3,
+               weight_decay=1e-2, batch_size=512, max_epochs=100, patience=10,
                seed=0, log=print, max_steps=None, full_info=False):
     """Train one model on fit_rows, stopping early on stop_rows (the split file's fit and
     stop roles for the fold). seed: initialization and batch order only (the data

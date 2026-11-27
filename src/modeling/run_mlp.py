@@ -158,14 +158,15 @@ def main():
                                    "can't do held-out-fold alpha selection and says so)")
     p.add_argument("--input-kind", choices=["mind", "hgi", "raw"], default="mind")
     p.add_argument("--width", type=int,
-                   help="MIND nested input width (default 3072); HGI uses its entire vector")
+                   help="MIND nested input width (default 128, chosen by the tuning sweep, D11); "
+                        "HGI and raw inputs use their entire vector")
     p.add_argument("--gamma", type=float, default=1.0, help="chunk penalty ratio (D7)")
     p.add_argument("--hidden", default="512,512",
                    help="hidden layer widths (512,512: chosen by the 1-SE capacity sweep, D11)")
     p.add_argument("--dim", type=int, default=128, help="embedding width D (D2)")
-    p.add_argument("--dropout", type=float, default=0.1)
+    p.add_argument("--dropout", type=float, default=0.3, help="(0.3: tuning sweep, D11)")
     p.add_argument("--lr", type=float, default=1e-3)
-    p.add_argument("--weight-decay", type=float, default=1e-4)
+    p.add_argument("--weight-decay", type=float, default=1e-2, help="(1e-2: tuning sweep, D11)")
     p.add_argument("--batch-size", type=int, default=512)
     p.add_argument("--max-epochs", type=int, default=100)
     p.add_argument("--patience", type=int, default=10)
@@ -224,7 +225,7 @@ def main():
             args.width = cache["embedding"].shape[1]
         scale_fn = unit_scale
     else:
-        args.width = args.width if args.width is not None else 3072
+        args.width = args.width if args.width is not None else 128   # D11
         R.chunk_edges(args.width)
     args.input_label = (f"HGI width {args.width}" if args.input_kind == "hgi"
                         else f"raw {args.width}-d input" if args.input_kind == "raw"
