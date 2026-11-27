@@ -374,3 +374,8 @@ Claude Code should automatically track AI usage for us to disclose here:
   reference run, the five runs, the report, uploads, logs always uploaded). Tested end
   to end against a stand-in for the aws CLI on synthetic data, including a changed input
   (stops before training) and a missing one (stops at the download).
+- (11/27) Cathy ran `run_transfer_d17.sh` on `cs-230-gpu`; it finished (inputs matched
+  Abhi's 11/26 run, which the all-families run reproduced exactly). Claude checked the
+  report's numbers, read them by D17's fixed rule (all three families beat ridge) and
+  D13's (disagreement: transfer across topic groups sharing one dominant factor), and
+  drafted D17's result entry, the report's table and paragraph, and the PR comment.
