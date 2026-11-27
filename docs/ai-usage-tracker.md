@@ -400,3 +400,8 @@ Claude Code should automatically track AI usage for us to disclose here:
   (22 tests: hand cases, planted curves end to end, every refusal). Documented it in the
   modeling README and D16. Nothing was run on the real data; the reading of the results
   and the confirmation of criterion (iii)'s definition are the team's.
+- (11/27) Anthony ran `dims_to_90.py` on EC2 (`20261127-213128-dims-to-90`). Claude checked
+  the report on S3, summarized the per-target file (ranges and family medians), and
+  drafted D16's result entry by the rules fixed beforehand: seed stability passes (tau
+  0.87), no dims-vs-smoothness relation (Spearman -0.06, interval spans 0), #20's control
+  passes. Claude also drafted the #52/#47 issue comments.

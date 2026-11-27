@@ -35,7 +35,7 @@ made are tracked as GitHub issues (U1-U6).
 | D13 Target families | Option B: the ACS Data Profiles; data-driven clustering as a robustness check only |
 | D14 Buffer size k (U4) | Residual correlogram, cutoff 0.1, on every tract outside the held-out PUMAs; k = 8; the same buffer around every CV fold and early-stopping set |
 | D15 Headline variables (U1) | 18 (6 per family) by fixed rules: missingness incl. coded medians, reliability, redundancy, Moran's I thirds, breadth-first tables; subtotals scored as evaluation-only targets |
-| D16 Dimensions vs. smoothness | Dims-to-90% against Moran's I over the kept training targets; Spearman, partial on reliability, tables resampled |
+| D16 Dimensions vs. smoothness | Dims-to-90% against Moran's I over the kept training targets; Spearman, partial on reliability, tables resampled; result (11/27): stable across seeds (tau 0.87), but no relation to Moran's I (Spearman -0.06 [-0.44, +0.09]) |
 | D17 Family split | Main model trains every family; held-out-family rotations (protocol fixed 11/26, before any run): loss weight 0 on one family, probes at the widest prefix every rotation constrains (64 under pruning), against ridge on the same input. Result 11/27: all three beat ridge (+0.035 to +0.041 R², 84-91% of the all-families R² retained) |
 
 ## A. Output embedding
@@ -558,7 +558,35 @@ where census signal saturates (D2). (D10's check is settled: see its result.)
   log2 dims-to-90% on Moran's I across variables; criterion (iii) holds if the residual
   SD exceeds the seed-to-seed SD (each seed's log2 dims-to-90% about the seeds' mean,
   pooled over variables). (3) uses #20's wording and is still the team's to confirm; (2)
-  is read only if (1) passes. Not yet run on the real runs.
+  is read only if (1) passes.
+- **Result (11/27, validation folds, POI+HGI-64, inherited MIND-tuned settings, seeds 0
+  and 1):** 150 scored training targets, all with a 90% point (none excluded).
+  - *(1) Seed stability (#52): passes.* Kendall tau-b **0.868 [0.793, 0.898]**, the whole
+    interval above 0.6. Only 27% get the identical m, but the seed-to-seed SD is 0.16
+    log2 m (about a factor of 1.1). The ordering is a property of the embedding, not
+    of one fit. Seeds vary initialization and batch order only (same folds and data).
+  - *(2) Dims-to-90% vs Moran's I (#47): the expected negative relation is not found.*
+    Spearman **-0.061 [-0.442, +0.085]**; partial on reliability **+0.088 [-0.291,
+    +0.248]**; each seed alone -0.06. Dims-to-90% spans 1 to 42 (median 14.5, IQR
+    8-21); Moran's I 0.05-0.91 (median 0.40). Between families the order runs against
+    the hypothesis: demographics is the least smooth (median Moran 0.21) yet needs the
+    fewest dimensions (median 12.9); housing is the smoothest (0.45) and needs the most
+    (17.9). Within family (exploratory, chosen after seeing (2), no intervals): economic
+    -0.38 (32), housing -0.33 (39), demographics -0.08 (79). The interval is wide and
+    lopsided because a few large tables (e.g. B01001) dominate the table resamples.
+  - *(3) #20's control: passes* (residual SD 1.038 vs seed-to-seed SD 0.162, ratio
+    6.4; slope -0.25 log2 m per unit Moran's I, about -0.09 across the interquartile
+    range). It passes mostly because Moran's I explains almost none of the spread.
+  - *Reading, by the rules above:* RQ1's prediction (smooth variables need fewer
+    dimensions) is not supported. The embedding orders variables reliably by the
+    dimensions they need, and smoothness is not what sets that order. No variable
+    needs more than 42 of 128 dimensions.
+  - *Caveats:* validation folds only; one input and configuration; the interval
+    resamples tables, not folds or tracts; criterion (iii)'s definition still needs the
+    team's confirmation (#20).
+  - *Run (on S3):* `20261127-213128-dims-to-90` from
+    `20261126-161928-mlp-split-w286g1-pruned-ef2c3b` (seed 0) and
+    `20261127-185526-mlp-split-w286g1-pruned-e62830` (seed 1).
 
 ### D17. Family split (held-out family)
 
