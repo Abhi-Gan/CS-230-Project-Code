@@ -648,7 +648,8 @@ where census signal saturates (D2). (D10's check is settled: see its result.)
     results on transfer across topic groups that share that factor, not across
     uncorrelated groups, which fits the per-variable correlations.
   - *Caveats:* one seed; jackknife over 5 folds; validation folds only; the input and
-    settings were chosen with every family trained. "Beats ridge" shows the trained
+    settings were chosen with every family trained, and the learning rate, dropout and
+    weight decay were tuned on MIND, not on this input (D11). "Beats ridge" shows the trained
     nonlinear embedding beats linear access to the same input; it does not separate
     what the other families' supervision taught from nonlinearity alone (an
     untrained-network embedding would, as a check added after these results, labeled
