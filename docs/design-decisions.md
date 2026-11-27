@@ -7,8 +7,9 @@ as GitHub issues (see "Unaddressed decisions" references below), not in this fil
 **Global rule.** Every model and design choice below uses only training tracts
 (outside the held-out PUMAs and their buffers, see U4), validation folds (PUMA-grouped
 cross-validation with fold buffers, see U3 and D14) and training-family targets. The
-held-out PUMAs and the held-out variable family are used once, at the end (the family
-split is deferred, D17, so for now every family trains). Pruned targets (D12) are never
+held-out PUMAs are used once, at the end. A rotation's held-out variable family (D17) is
+never used for any model or design choice: it is scored once per rotation, on the
+validation folds, and only reported (the main model trains every family). Pruned targets (D12) are never
 trained on or scored, in validation or test. Variable selection (U1) is the one
 step that uses every family, and it uses only data properties on training tracts, never
 model results. The buffer size k (D14) is the one step that also uses buffer tracts,
@@ -35,7 +36,7 @@ made are tracked as GitHub issues (U1-U6).
 | D14 Buffer size k (U4) | Residual correlogram, cutoff 0.1, on every tract outside the held-out PUMAs; k = 8; the same buffer around every CV fold and early-stopping set |
 | D15 Headline variables (U1) | 18 (6 per family) by fixed rules: missingness incl. coded medians, reliability, redundancy, Moran's I thirds, breadth-first tables; subtotals scored as evaluation-only targets |
 | D16 Dimensions vs. smoothness | Dims-to-90% against Moran's I over the kept training targets; Spearman, partial on reliability, tables resampled |
-| D17 Family split | Deferred: every family trains; added later as supplementary results |
+| D17 Family split | Main model trains every family; held-out-family rotations (protocol fixed 11/26, before any run): loss weight 0 on one family, probes at the widest prefix every rotation constrains (64 under pruning), against ridge on the same input |
 
 ## A. Output embedding
 
@@ -69,6 +70,11 @@ made are tracked as GitHub issues (U1-U6).
   computed under the provisional families. With the family split deferred (D17), the
   model trains on every family's kept targets; `analyze_targets.py` reports the count,
   and the main design falls back to all targets if it is below $D$ (D12(b)).
+- **Rotations (11/26):** under pruning, holding out one family leaves 71, 118 or 111
+  training targets, all below $D = 128$. $D$ stays 128 (the rotations must be the main
+  model with only the loss weights changed); D17 instead compares transfer at the widest
+  ladder prefix no wider than every rotation's count, where each rotation's loss checks
+  every direction of the prefix.
 - **Revisit if:** the predict-then-compress validation curve (D3) is still rising at
   $m = 128$ -> raise $D$, but not above the smallest per-rotation target count (181
   under the current families), since prefixes beyond $V$ are unconstrained. Not
@@ -520,3 +526,51 @@ where census signal saturates (D2). (D10's check is settled: see its result.)
 - **Why:** none of the four success criteria depends on it (it serves the held-out-
   variable half of RQ3); deferring it removes the rotation tuning leak from the main
   results and cuts the final runs to a third. The report says it was deferred, and why.
+- **Revised 11/26, before any held-out-family run: the rotation protocol.** The main
+  model still trains every family (everything above stands); the rotations are separate
+  runs of that same model.
+  - *Rotations:* all three families (D13). Each trains the main design with loss weight
+    0 on the held-out family's targets, in the training and the early-stopping loss
+    alike, and changes nothing else: same input, settings, seed, split and folds as the
+    all-families run. The held-out family's kept targets stay in the evaluation set, so
+    the frozen embedding's ridge probes (U5) score them on the validation folds, fit on
+    the held-out family's labels on training tracts only (the usual probe protocol).
+    Held-out PUMAs are not used; the held-out-PUMA evaluation (#49) may add the same
+    table once, at the end.
+  - *Comparison width:* $m^*$, the widest ladder prefix no wider than every rotation's
+    training-target count (pruned design: 71/118/111, so $m^* = 64$). A head from an
+    $m$-prefix to $V$ targets has rank $\le V$ (D2), so a wider prefix has directions no
+    loss checks; they can carry leftover input information that a probe on the held-out
+    family could use, inflating transfer for reasons unrelated to the census
+    supervision. Full curves are reported; the all-families run loses almost nothing at
+    64 (0.3789 vs 0.3803 at 128 on POI + HGI-64).
+  - *Per rotation $F$* (uniform weights over $F$'s kept training targets; jackknife over
+    folds; every difference paired): transfer, $E_{-F}(F)$ at $m^*$ against plain
+    ridge on the full input for $F$; retention, $E_{-F}(F)$ against $E_\text{all}(F)$
+    (ratio and difference); $F$'s headline variables one by one; and what holding $F$
+    out cost the families still trained.
+  - *Reading, fixed now:* $E_{-F}(F)$ more than one paired SE above ridge: the
+    embedding learned features that help variables it never saw; within one SE: it
+    kept the input's linear information about $F$ in $m^*$ dimensions without
+    supervision; more than one SE below: the bottleneck specialized to the training
+    families. All three are results; nothing is tuned on them.
+  - *Per variable (the proposal's analysis):* transfer $R^2$ at $m^*$ against the
+    variable's highest $|\rho_\text{Spearman}|$ with any of the rotation's training
+    targets (training tracts only, no model); a Spearman correlation, its interval from
+    resampling whole tables, as in D16.
+  - *Caveat (unchanged):* the input, settings and target design were chosen with every
+    family trained, so each held-out family informed tuning weakly; stated wherever
+    reported. Main text or supplementary: the team's call.
+  - *Reading the families (D13):* the family-clustering check's reading, which waited
+    for this, now applies: `analyze_targets.py`'s `report.txt` (adjusted Rand index with
+    Option B, and the tables placed elsewhere, also in `table_clusters.csv`). Clear
+    agreement: one sentence of support. Disagreement: name the tables that move, and
+    describe these results as transfer across topic groups, not across uncorrelated
+    groups. D4 (the reconstruction term) stays a stretch goal.
+  - *Why |Spearman| for the per-variable analysis:* the proposal says only "highest
+    correlation"; Spearman is what D15's redundancy rule and D16 use, and it is robust
+    to the heavy-tailed medians. Fixed with the rest of this protocol.
+  - *Code:* `src/modeling/run_mlp.py --holdout-family F` and
+    `src/modeling/transfer_report.py` (refuses rotations that differ from the
+    all-families run in anything but the held-out family's loss weights); tests in
+    `test_transfer.py` and `test_mlp.py` (H1-H7). Not yet run on the real data.
