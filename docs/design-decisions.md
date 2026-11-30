@@ -244,7 +244,10 @@ made are tracked as GitHub issues (U1-U6).
     primary metric (held-out-fold selection):
     - our model: the frozen main design (POI + HGI-64; 512,512; dropout 0.3; weight
       decay 1e-2; lr 1e-3; pruned; seed 0), CV run
-      `20261127-202308-mlp-split-w286g1-pruned-875b34`. Size: the ladder width with
+      `20261130-051700-mlp-split-w286g1-pruned-0206b0` (the same design and seed as
+      `…875b34`, rerun 11/29 once `variables.csv` carried D15's headline flags, so the
+      18 headline variables are scored; 150 training + 3 evaluation-only targets; R^2
+      0.3800 against 0.3803, headline mean 0.6311 at m = 128). Size: the ladder width with
       the highest CV primary metric (ties: the smaller). Probes: alpha per target at that
       width, the run's all-fold choice. Epochs: the median of its CV folds' best epochs.
       The probes' alpha can't be re-chosen by CV on the refit model: its embedding has
@@ -573,6 +576,25 @@ where census signal saturates (D2). (D10's check is settled: see its result.)
   and the D6 metric (`src/modeling/data.py`).
 - **Status:** the thresholds (5%, 0.7, 0.8, 8 neighbors) are conventions; the coverage
   choices are design choices. Posted for the team's confirmation on issue #3.
+- **Applied to the final data 11/29** (`select_variables.py --split-file ...
+  --write-variables`, default settings; training tracts only). Step 7 of the pipeline
+  had never been run on the shared build, so until then `variables.csv` on S3 had no
+  headline flags and no run scored the headline set: every earlier "mean R^2" is over
+  the 150 kept training targets, not this primary metric (D9). Found by
+  `heldout_eval.py --check`, which refuses a run with no headline variable. The flagged
+  `variables.csv` and `processed/selection/` are on S3; the unflagged file is kept as
+  `processed/ACS/variables.before_selection_20261127.csv`. The 18 (Moran's I tertile
+  cut points 0.490 and 0.704; 2/2/2 per family):
+  - demographics: B01001_007, B01001_031 (low); B11001_003, B05002_026 (medium);
+    B03002_003, C16002_002 (high)
+  - economic: B27010_051, B23025_007 (low); B19013_001, B19001_017 (medium);
+    B08301_002, B08301_010 (high)
+  - housing: B25034_004, B25024_010 (low); B25003_003, pop_density (medium);
+    B25034_011, B25077_001 (high)
+  Three are subtotals, scored as evaluation-only targets. Runs made before 11/29
+  (D17's included) used the unflagged file; their results don't depend on the flags,
+  but a rerun must point at runs made with the flagged file (e.g. `REF` in
+  `run_transfer_d17.sh`).
 
 ### D16. Dimensions needed against spatial smoothness (RQ1)
 

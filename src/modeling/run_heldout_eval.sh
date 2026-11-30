@@ -17,7 +17,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 S3=s3://cs-230-data
-REF=20261127-202308-mlp-split-w286g1-pruned-875b34     # the frozen model's CV run (seed 0)
+REF=20261130-051700-mlp-split-w286g1-pruned-0206b0     # the frozen model's CV run (seed 0),
+                                                        # made with the headline flags (D15)
 FINAL=0
 [ "${1:-}" = "--final" ] && FINAL=1
 LOGS=data/logs_h49

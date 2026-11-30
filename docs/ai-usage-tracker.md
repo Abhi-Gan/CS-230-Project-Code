@@ -397,3 +397,10 @@ Claude Code should automatically track AI usage for us to disclose here:
   EC2 job `run_heldout_eval.sh`; tests `test_heldout.py` (11) and `test_mlp.py` X1-X5,
   including that every method's held-out predictions are bit-identical whatever the
   held-out targets are. The EC2 job was tested against a stand-in for the aws CLI.
+- (11/29) `heldout_eval.py --check` on the real runs refused them: no headline variable
+  was scored. Claude traced it to step 7 of the data pipeline (`select_variables.py
+  --write-variables`) never having run on the shared build; Cathy ran it on EC2 (D15's
+  fixed rule, training tracts only), Claude checked the 18 against D15's rules, and the
+  flagged `variables.csv` went to S3 (old file kept). The frozen model's seed-0 CV run
+  was rerun with it (`…0206b0`, the new reference for #49); D9, D15 and
+  `run_heldout_eval.sh` updated. Still no held-out target read.
