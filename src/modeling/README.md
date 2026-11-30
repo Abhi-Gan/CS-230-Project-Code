@@ -33,6 +33,8 @@ never be committed.)
 | `test_mlp.py` | Offline MLP tests (needs TensorFlow): loss, prefixes, transforms, early stopping, zero-weight targets, variant runs, `compare_runs.py` on real runs, the full-information MLP and `ceiling_check.py`, `reliability_ceiling.py` (U17, E13), and the held-out-family rotations with `transfer_report.py` on real runs (H1-H7) |
 | `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
 | `test_transfer.py` | Offline tests of `transfer_report.py` (every number against a hand computation, every refusal) and of the held-out loss weights; no TensorFlow |
+| `heldout_eval.py` | The one-time held-out-PUMA evaluation (D9, #49), the only code that reads the held-out targets: each method's settings from its own CV run, one refit on the whole training pool, scored once; paired PUMA-block bootstrap and the 3-of-4-regions rule against ridge on the same input, chunked ridge on full MIND and IDW. `--check` verifies everything without reading a held-out target |
+| `test_heldout.py` | Offline tests of `heldout_eval.py` and `ridge_cp.fit_predict` (against `oof_predictions` and a direct solve; never reads the prediction rows' targets), the bootstrap against a reference loop, the verdict rule, the selections, the refusals; no TensorFlow |
 
 ## Before a run
 
@@ -496,7 +498,33 @@ enter through the existing buffered-fold Matryoshka runner.
 
 ## Not here yet
 
-- the held-out-PUMA evaluation (used once, at the end).
+- the held-out-PUMA evaluation's result: it is built (`heldout_eval.py`, below) but not
+  run; D9 runs it once, when the team decides the model is final.
+
+## The held-out-PUMA evaluation (D9, #49)
+
+The only step that reads the held-out PUMAs' targets, and it runs once. Every setting is
+chosen on the CV folds from each method's own CV run (our size, probe alphas and epoch
+count from the frozen model's run; the MIND ridge's gamma and alphas; the input ridge's
+alphas; IDW's k), each method is refit once on the whole training pool, and the result
+is scored on the held-out PUMAs against D9's rule (protocol in D9). On EC2, one job does
+it all; by default it stops after the check, which reads no held-out target:
+
+    source .venv/bin/activate
+    tmux new -s h49 'bash src/modeling/run_heldout_eval.sh; sudo shutdown -h now'          # prepare + check
+    tmux new -s h49 'bash src/modeling/run_heldout_eval.sh --final; sudo shutdown -h now'  # the evaluation
+
+Or by hand, from CV runs already made:
+
+    python heldout_eval.py --check --mlp <run_mlp.py run> --ridge-input <run_poi_baseline.py run> \
+        --ridge-mind <run_ridge_baseline.py run, full width> --idw <run_coordinate_baseline.py run>
+    python heldout_eval.py --final ...   # the same runs
+
+`--final` refuses a second evaluation in the same `--out-root` unless `--rerun-reason`
+says why (recorded; D9 reports both runs). Output in
+`data/runs/<UTC>-heldout-eval-<id>/artifacts/`: `report.txt` (the verdict), `summary.csv`,
+`comparisons.csv`, `regions.csv`, `distance.csv`, `per_target.csv`, `predictions.npz`, the
+final model's checkpoint, `run_info.json`.
 
 ## Tests
 
@@ -505,6 +533,7 @@ enter through the existing buffered-fold Matryoshka runner.
     python test_compare_runs.py
     python test_transfer.py        # transfer_report.py's numbers and refusals
     python test_dims_to_90.py      # dims_to_90.py, seconds
+    python test_heldout.py         # heldout_eval.py's statistics, selections and refusals
 
 Offline, about a minute each (`test_mlp.py` four or five); they write only to a temporary folder. The central test (R1)
 compares every R^2 against a direct solve on the actual rows. Each guard was also checked

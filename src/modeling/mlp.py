@@ -135,17 +135,28 @@ def _batches(n, size, rng=None):
 def train_fold(X, Y, u, fit_rows, stop_rows, *, width=128, gamma=1.0, scale_fn,
                hidden=(512, 512), dim=128, ladder=LADDER, dropout=0.3, lr=1e-3,
                weight_decay=1e-2, batch_size=512, max_epochs=100, patience=10,
-               seed=0, log=print, max_steps=None, full_info=False):
+               seed=0, log=print, max_steps=None, full_info=False, fixed_epochs=None):
     """Train one model on fit_rows, stopping early on stop_rows (the split file's fit and
     stop roles for the fold). seed: initialization and batch order only (the data
     partition is the split file's). Returns (model, transforms, history). max_steps: stop
     after that many optimizer steps (for timing runs). full_info: train FullInfoMLP
-    instead (dim and ladder unused)."""
+    instead (dim and ladder unused). fixed_epochs=E: train exactly E epochs with no
+    early stopping and keep the last epoch's weights (the final refit on the whole
+    training pool, D9/#49, whose E comes from the CV folds' best epochs); stop_rows must
+    then be empty and max_epochs/patience are unused."""
     fit_rows, stop_rows = np.asarray(fit_rows), np.asarray(stop_rows)
-    if len(stop_rows) == 0 or len(fit_rows) == 0:
-        raise ValueError("train_fold needs fitting rows and early-stopping rows")
-    if np.intersect1d(fit_rows, stop_rows).size:
-        raise ValueError("fitting and early-stopping rows overlap")
+    if fixed_epochs is not None:
+        if int(fixed_epochs) != fixed_epochs or fixed_epochs < 1:
+            raise ValueError(f"fixed_epochs must be a positive integer, got {fixed_epochs}")
+        if len(fit_rows) == 0:
+            raise ValueError("train_fold needs fitting rows")
+        if len(stop_rows):
+            raise ValueError("fixed_epochs trains without early stopping: pass no stop rows")
+    else:
+        if len(stop_rows) == 0 or len(fit_rows) == 0:
+            raise ValueError("train_fold needs fitting rows and early-stopping rows")
+        if np.intersect1d(fit_rows, stop_rows).size:
+            raise ValueError("fitting and early-stopping rows overlap")
     keras.utils.set_random_seed(seed)
     mu_x, mult = input_transform(X, fit_rows, width, gamma, scale_fn)
     mu_y, sd_y = target_transform(Y, fit_rows)
@@ -189,18 +200,23 @@ def train_fold(X, Y, u, fit_rows, stop_rows, *, width=128, gamma=1.0, scale_fn,
 
     rng = np.random.default_rng(seed + 1)
     best, best_w, since, history, steps = np.inf, None, 0, [], 0
-    for epoch in range(1, max_epochs + 1):
+    n_epochs = int(fixed_epochs) if fixed_epochs is not None else max_epochs
+    for epoch in range(1, n_epochs + 1):
         t0, tot, nb = time.time(), 0.0, 0
         for b in _batches(len(fit_rows), batch_size, rng):
             x, y, m = prep(fit_rows[b])
             tot += float(step(x, y, m).numpy()); nb += 1; steps += 1
             if max_steps and steps >= max_steps:
                 break
-        il = inner_loss()
+        il = inner_loss() if fixed_epochs is None else float("nan")
         history.append({"epoch": epoch, "train_loss": tot / max(nb, 1), "inner_loss": il,
                         "seconds": round(time.time() - t0, 2)})
         log(f"    epoch {epoch:>3}: train {tot / max(nb, 1):.4f}, inner {il:.4f} "
             f"({time.time() - t0:.1f}s)")
+        if fixed_epochs is not None:
+            if max_steps and steps >= max_steps:
+                break
+            continue
         if il < best - 1e-6:
             best, best_w, since = il, model.get_weights(), 0
         else:
@@ -212,7 +228,8 @@ def train_fold(X, Y, u, fit_rows, stop_rows, *, width=128, gamma=1.0, scale_fn,
     transforms = {"mu_x": mu_x, "mult": mult, "mu_y": mu_y, "sd_y": sd_y,
                   "width": width, "gamma": gamma, "best_inner_loss": best,
                   "full_info": bool(full_info),
-                  "best_epoch": int(np.argmin([h["inner_loss"] for h in history]) + 1),
+                  "best_epoch": (len(history) if fixed_epochs is not None else
+                                 int(np.argmin([h["inner_loss"] for h in history]) + 1)),
                   "n_fit": int(len(fit_rows)), "n_stop": int(len(stop_rows))}
     return model, transforms, history
 

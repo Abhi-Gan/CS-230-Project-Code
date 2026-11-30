@@ -880,12 +880,194 @@ def holdout_tests(tmp: Path):
        "number matches H4's", good, detail)
 
 
+def heldout_eval_tests(tmp: Path):
+    """X1-X6: the held-out-PUMA evaluation (D9, #49) end to end on a synthetic repo whose
+    held-out set is whole PUMAs in every region: real CV runs of our model and the three
+    baselines, heldout_eval.py --check and --final, and the proof that no held-out target
+    reaches anything before scoring."""
+    import h5py
+    import heldout_eval as H
+    import test_modeling as TM
+
+    def raises(fn, exc, text):
+        try:
+            fn()
+        except exc as e:
+            return text in str(e)
+        return False
+    rp = TM.Repo(tmp / "repo_x")
+    v = pd.read_csv(rp.acs / "variables.csv")       # headline variables, one per family
+    v["is_headline"] = v["variable_id"].isin(["T1_002", "M_001", "pop_density"])
+    v.to_csv(rp.acs / "variables.csv", index=False)
+    code = rp.root / "src" / "modeling"
+    code.mkdir(parents=True)
+    for f in ("data.py", "ridge_cp.py", "run_ridge_baseline.py", "mlp.py", "run_mlp.py",
+              "run_common.py", "target_variants.py", "ceiling_check.py", "transfer_report.py",
+              "run_poi_baseline.py", "run_coordinate_baseline.py", "heldout_eval.py"):
+        shutil.copy(HERE / f, code / f)
+    # the split: every fifth PUMA held out (all four regions), a few buffer tracts, 5 folds
+    sp = rp.tracts[["GEOID", "puma_id"]].copy()
+    pumas = sorted(sp["puma_id"].unique())
+    sp["split"] = np.where(sp["puma_id"].isin(set(pumas[::5])), "held_out_puma", "train")
+    tr0 = np.flatnonzero(sp["split"].to_numpy() == "train")
+    sp.loc[sp.index[tr0[::23]], "split"] = "buffer"
+    sp["cv_fold"] = -1
+    tri = sp.index[sp["split"] == "train"]
+    sp.loc[tri, "cv_fold"] = np.arange(len(tri)) % 5
+    tr = (sp["split"] == "train").to_numpy()
+    for f in range(5):
+        r = np.where(tr, "fit", "out").astype(object)
+        r[tr & (sp["cv_fold"] == f).to_numpy()] = "val"
+        others = np.flatnonzero(tr & (sp["cv_fold"] != f).to_numpy())
+        n_stop = max(4, len(others) // 12)
+        r[others[:3]], r[others[3:3 + n_stop]], r[others[3 + n_stop:5 + n_stop]] = "gap", "stop", "stop_gap"
+        sp[f"fold{f}"] = r
+    split_path = rp.root / "split_x.parquet"
+    sp.drop(columns="puma_id").to_parquet(split_path, index=False)
+    TM.write_analysis(rp, split_path)
+    src = np.load(rp.mind / "mind_cache.npz")
+    flat = rp.root / "data" / "processed" / "flat"; flat.mkdir(parents=True)
+    cache = flat / "flat_cache.npz"
+    np.savez(cache, geoid=src["geoid"], embedding=src["embedding"], lat=src["lat"], lon=src["lon"],
+             manifest=json.dumps({"kind": "flat_test"}))
+    runs_dir = rp.root / "runs_x"
+
+    def run(script, *extra):
+        r = subprocess.run([sys.executable, script, *map(str, extra)], cwd=code,
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def made(log):
+        hits = [l.split("Artifacts:", 1)[1].strip() for l in log.splitlines() if l.startswith("Artifacts:")]
+        return Path(hits[-1]).parent if hits else None
+    S = ["--split-file", split_path, "--out-root", runs_dir]
+    logs, cv = {}, {}
+    for key, script, extra in (
+            ("mlp", "run_mlp.py", ["--input-kind", "raw", "--cache", cache, "--hidden", "32",
+                                   "--dim", "8", "--max-epochs", "4", "--patience", "2",
+                                   "--batch-size", "64", "--probe-widths", "ladder"]),
+            ("ri", "run_poi_baseline.py", ["--cache", cache]),
+            ("rm", "run_ridge_baseline.py", ["--widths", "128", "--gammas", "1,10"]),
+            ("idw", "run_coordinate_baseline.py", ["--k-values", "4,8"])):
+        rc, logs[key] = run(script, *S, *extra)
+        cv[key] = made(logs[key]) if rc == 0 else None
+    A = ["--mlp", cv["mlp"], "--ridge-input", cv["ri"], "--ridge-mind", cv["rm"], "--idw", cv["idw"]]
+    good = all(cv.values())
+    rc_c, out_c = run("heldout_eval.py", "--check", *A, "--out-root", runs_dir) if good else (1, "")
+    ok("X1 --check on real CV runs of all four methods: passes, prints the plan (m, epochs, "
+       "MIND gamma, IDW k, held-out tracts/PUMAs by region), reads no held-out target, writes "
+       "nothing", good and rc_c == 0 and "No held-out target was read" in out_c
+       and "our model: m =" in out_c and "by region:" in out_c
+       and not list(runs_dir.glob("*-heldout-eval-*")),
+       "\n".join(f"{k}: {v[-800:]}" for k, v in logs.items() if cv.get(k) is None) + out_c[-1500:])
+
+    rc_f, out_f = run("heldout_eval.py", "--final", *A, "--out-root", runs_dir) if good else (1, "")
+    ev = made(out_f) if rc_f == 0 else None
+    good = ev is not None
+    detail = out_f[-2500:]
+    if good:
+        a = ev / "artifacts"
+        summ = pd.read_csv(a / "summary.csv").set_index("method")
+        comp = pd.read_csv(a / "comparisons.csv")
+        pr = np.load(a / "predictions.npz")
+        info = json.loads((a / "run_info.json").read_text())
+        rep = (a / "report.txt").read_text()
+        hl = np.load(cv["mlp"] / "artifacts" / "scores.npz")["headline"].astype(bool)
+        recomputed = {m: H.headline_mean(H.target_r2(pr[m].astype(float), pr["truth"].astype(float))[0], hl)
+                      for m in H.METHODS}
+        log_cv = pd.read_csv(cv["mlp"] / "artifacts" / "training_log.csv")
+        best = sorted(int(g.loc[g["inner_loss"].idxmin(), "epoch"]) for _, g in log_cv.groupby("fold"))
+        flog = pd.read_csv(a / "final_training_log.csv")
+        good = (set(summ.index) == set(H.METHODS) and len(comp) == 3
+                and all(np.isclose(summ.loc[m, "heldout_primary"], recomputed[m], atol=1e-5) for m in H.METHODS)
+                and info["selections"]["ours"]["epochs"] == best[len(best) // 2] == len(flog)
+                and flog["inner_loss"].isna().all()
+                and "Criterion (iv):" in rep and "regions won" in rep
+                and (a / "checkpoints" / "final.weights.h5").exists()
+                and "git_commit" in info and "git_uncommitted_changes" in info and "code: commit" in rep
+                and pd.read_csv(a / "regions.csv")["region"].tolist() == list(H.CENSUS_REGIONS))
+        detail = (summ.to_dict(), recomputed, info["selections"]["ours"]["epochs"], best, len(flog))
+    ok("X2 --final: every method refit and scored once; the report's numbers recompute from "
+       "the saved predictions and truth; our model trained exactly the median CV best epoch "
+       "(no early stopping); all four regions reported; a verdict per baseline", good, detail)
+
+    # X3: no held-out target reaches anything before scoring: every method's held-out
+    # predictions are bit-identical whatever the held-out targets are (in memory: the
+    # files must keep their hashes), and equal to the --final run's
+    good, detail = ev is not None, ""
+    if good:
+        runs = {"mlp": H.load_run(cv["mlp"], "mlp"), "ridge_input": H.load_run(cv["ri"], "ridge_input"),
+                "ridge_mind": H.load_run(cv["rm"], "ridge_mind"), "idw": H.load_run(cv["idw"], "idw")}
+        H.check_runs(runs)
+        sel = H.select_all(runs)
+        ds, dsm, pos, trn, hld, kind, _ = H.load_data(runs)
+
+        def preds(tag):
+            P, _ = H.refit_ours(ds, pos, trn, hld, runs, sel, kind, tmp / f"ck_{tag}")
+            return {"ours": P,
+                    "ridge_input": R.fit_predict(ds.X, ds.Y[:, pos], trn, hld, sel["ridge_input"]["config"],
+                                                 sel["ridge_input"]["alpha_index"], alphas=runs["ridge_input"]["alphas"], plain=True),
+                    "ridge_mind": R.fit_predict(dsm.X, ds.Y[:, pos], trn, hld, sel["ridge_mind"]["config"],
+                                                sel["ridge_mind"]["alpha_index"], alphas=runs["ridge_mind"]["alphas"]),
+                    "idw": H.predict_idw(ds, pos, trn, hld, sel)[0]}
+        P1 = preds("a")
+        rng = np.random.default_rng(3)
+        ds.Y[hld] = rng.standard_normal(ds.Y[hld].shape) * 1e6
+        ds.Y[hld[::3]] = np.nan
+        P2 = preds("b")
+        same = {m: np.array_equal(P1[m], P2[m], equal_nan=True) for m in H.METHODS}
+
+        def w(p):
+            with h5py.File(p, "r") as f:
+                out = []
+                f.visititems(lambda n, o: out.append(np.array(o)) if isinstance(o, h5py.Dataset) else None)
+                return out
+        wa, wb = w(tmp / "ck_a" / "final.weights.h5"), w(tmp / "ck_b" / "final.weights.h5")
+        same_w = len(wa) == len(wb) and all(np.array_equal(x, y) for x, y in zip(wa, wb))
+        pr = np.load(ev / "artifacts" / "predictions.npz")
+        match = all(np.allclose(P1[m], pr[m].astype(float), atol=1e-4, equal_nan=True) for m in H.METHODS)
+        good = all(same.values()) and same_w and match
+        detail = (same, same_w, match)
+    ok("X3 no held-out target reaches anything before scoring: with the held-out targets "
+       "replaced by garbage (and NaN), our final model's weights and all four methods' "
+       "held-out predictions are bit-identical; they match the --final run's", good, detail)
+
+    rc_2, out_2 = run("heldout_eval.py", "--final", *A, "--out-root", runs_dir)
+    rc_3, out_3 = run("heldout_eval.py", "--final", *A, "--out-root", runs_dir, "--rerun-reason", "test fix")
+    ev3 = made(out_3) if rc_3 == 0 else None
+    ok("X4 a second --final is refused (D9: once) unless --rerun-reason says why; that rerun "
+       "records the reason", rc_2 != 0 and "D9 runs it once" in out_2 and ev3 is not None
+       and "RERUN: test fix" in (ev3 / "artifacts" / "report.txt").read_text()
+       and json.loads((ev3 / "artifacts" / "run_info.json").read_text())["rerun_reason"] == "test fix",
+       out_2[-500:] + out_3[-800:])
+
+    # X5: fixed-epoch training: exactly E epochs, no early stopping, the last epoch kept
+    X, Y = np.random.default_rng(0).standard_normal((300, 16)).astype(np.float32), \
+        np.random.default_rng(1).standard_normal((300, 3)).astype(np.float32)
+    kw = dict(width=16, scale_fn=lambda w, g: np.ones(w), hidden=(8,), dim=4, ladder=(1, 2, 4),
+              batch_size=32, log=lambda *a: None)
+    m1, t1, h1 = M.train_fold(X, Y, np.ones(3), np.arange(300), np.array([], int), fixed_epochs=3, **kw)
+    m2, t2, h2 = M.train_fold(X, Y, np.ones(3), np.arange(300), np.array([], int), fixed_epochs=3, **kw)
+    ok("X5 train_fold(fixed_epochs=3): exactly 3 epochs with no early-stopping loss, best_epoch "
+       "3, deterministic; refuses stop rows, a non-positive count, and the default path still "
+       "requires them",
+       len(h1) == 3 and all(np.isnan(h["inner_loss"]) for h in h1) and t1["best_epoch"] == 3
+       and all(np.array_equal(a, b) for a, b in zip(m1.get_weights(), m2.get_weights()))
+       and raises(lambda: M.train_fold(X, Y, np.ones(3), np.arange(200), np.arange(200, 300),
+                                       fixed_epochs=3, **kw), ValueError, "no stop rows")
+       and raises(lambda: M.train_fold(X, Y, np.ones(3), np.arange(300), np.array([], int),
+                                       fixed_epochs=0, **kw), ValueError, "positive integer")
+       and raises(lambda: M.train_fold(X, Y, np.ones(3), np.arange(300), np.array([], int), **kw),
+                  ValueError, "early-stopping rows"))
+
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="mlp_test_"))
     try:
         unit_tests()
         runner_tests(tmp)
         holdout_tests(tmp)
+        heldout_eval_tests(tmp)
     except Exception:
         RESULTS.append(False)
         print(f"FAIL crashed after {NAMES[-1] if NAMES else 'setup'}:\n" + traceback.format_exc())
