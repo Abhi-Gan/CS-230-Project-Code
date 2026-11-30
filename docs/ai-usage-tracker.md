@@ -404,3 +404,20 @@ Claude Code should automatically track AI usage for us to disclose here:
   flagged `variables.csv` went to S3 (old file kept). The frozen model's seed-0 CV run
   was rerun with it (`…0206b0`, the new reference for #49); D9, D15 and
   `run_heldout_eval.sh` updated. Still no held-out target read.
+
+## 2026-11-27 — Claude Code (Opus 5.5), Anthony
+
+- Reviewed the open issues with Anthony and recommended #52 (seed stability) then #47
+  (dims-to-90% vs Moran's I) before the one-time held-out-PUMA evaluation (#49).
+- Wrote `src/modeling/dims_to_90.py` (dims-to-90% per variable from `run_mlp.py` runs;
+  Kendall tau between seeds against #20's 0.6 bar; Spearman and partial Spearman against
+  Moran's I with table-resampling intervals; #20's proposed autocorrelation control made
+  concrete as residual SD vs seed-to-seed SD) and `src/modeling/test_dims_to_90.py`
+  (22 tests: hand cases, planted curves end to end, every refusal). Documented it in the
+  modeling README and D16. Nothing was run on the real data; the reading of the results
+  and the confirmation of criterion (iii)'s definition are the team's.
+- (11/27) Anthony ran `dims_to_90.py` on EC2 (`20261127-213128-dims-to-90`). Claude checked
+  the report on S3, summarized the per-target file (ranges and family medians), and
+  drafted D16's result entry by the rules fixed beforehand: seed stability passes (tau
+  0.87), no dims-vs-smoothness relation (Spearman -0.06, interval spans 0), #20's control
+  passes. Claude also drafted the #52/#47 issue comments.
