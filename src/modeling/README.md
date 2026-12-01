@@ -498,8 +498,8 @@ enter through the existing buffered-fold Matryoshka runner.
 
 ## Not here yet
 
-- the held-out-PUMA evaluation's result: it is built (`heldout_eval.py`, below) but not
-  run; D9 runs it once, when the team decides the model is final.
+Nothing. The held-out-PUMA evaluation (`heldout_eval.py`, below) ran once on 11/30
+(`20261201-034421-heldout-eval-12bc24`; result in D9); D9 does not run it again.
 
 ## The held-out-PUMA evaluation (D9, #49)
 
