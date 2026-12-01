@@ -28,7 +28,7 @@ made are tracked as GitHub issues (U1-U6).
 | D6 Input selection | 1-SE rule within two families, on PUMA-grouped validation |
 | D7 Input regularization | Chunk rescaling by $\gamma^{-j/2}$ + AdamW; $\gamma$ sweep always run |
 | D8 Baselines | Chunked-penalty ridge on MIND; coordinate IDW with tuned $k$; IDW result (11/25): validation 0.162 vs ridge's ~0.17, within noise; training (leave-one-out) 0.36, a large train/val gap pointing at geographic extrapolation, not MIND specifically |
-| D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split. Protocol for #49 fixed 11/27 (before any held-out result): ridge on the same input added as a required baseline; each method's settings from its own CV run; one refit on the whole training pool; run once (`heldout_eval.py`) |
+| D9 Success criterion (iv) | Beat size-free baselines on held-out PUMAs (paired test); primary metric over the 18 headline variables while D17 defers the family split. Protocol for #49 fixed 11/27 (before any held-out result): ridge on the same input added as a required baseline; each method's settings from its own CV run; one refit on the whole training pool; run once (`heldout_eval.py`). Result 11/30: criterion (iv) met, headline R^2 0.650 vs 0.523 / 0.298 / 0.287, all 4 regions |
 | D10 Point per tract | 2020 population-weighted centroid; multi-point tested 11/20, not adopted (+0.0001 R^2) |
 | D11 Staging | Time one run; tune sequentially with all families trained (D17) |
 | D12 Loss weighting | Uniform across targets; main design trains on the pruned targets (comparisons: all 389, reliability-weighted); pruned targets never scored; inverse-variance deferred |
@@ -278,6 +278,36 @@ made are tracked as GitHub issues (U1-U6).
     `run_heldout_eval.sh` (prepares and checks; evaluates only with `--final`); tests in
     `test_heldout.py` and `test_mlp.py` (X1-X5), among them that every method's held-out
     predictions are bit-identical whatever the held-out targets are.
+- **Result (11/30, the one run; `20261201-034421-heldout-eval-12bc24`).** From main
+  (`3e8abb5`, no uncommitted changes), by the protocol above, unchanged. Plan as checked
+  beforehand: our model at m = 128 (highest CV headline mean, 0.6311), refit for 26 epochs
+  (median of the reference run's best epochs 24, 26, 26, 28, 31); MIND ridge at gamma 1;
+  IDW k per target from 20 to 200; 8,368 held-out tracts in 245 PUMAs (Midwest 1,858,
+  Northeast 1,605, South 3,116, West 1,789); 18 headline variables, 153 targets scored.
+  - *Primary metric* (headline mean R^2, held-out PUMAs; CV in brackets): ours **0.6503**
+    (0.6311); ridge on the same input 0.5229 (0.5133); chunked ridge on full MIND 0.2983
+    (0.3030); IDW 0.2865 (0.2842). Over all scored targets: 0.3993, 0.3004, 0.1673,
+    0.1627.
+  - *Ours against each baseline* (paired PUMA-block bootstrap, 2000 resamples, seed 0):
+    ridge on the same input **+0.1273 [+0.1171, +0.1423]**; MIND ridge +0.3519
+    [+0.3247, +0.3804]; IDW +0.3637 [+0.3346, +0.3960]. Ours wins all four regions
+    against each (ours 0.566-0.617 by region; same-input ridge 0.315-0.485).
+    **Criterion (iv): met.**
+  - *CV vs held out:* within 0.02 for every method (ours +0.019, same-input ridge +0.010,
+    MIND ridge -0.005, IDW +0.002): no sign of optimism from the choices made on CV.
+    Ours gains most, consistent with the final refit training on all 68,810 training-
+    pool tracts against about 42,000 per CV fold.
+  - *By distance to the nearest training-pool tract* (quartiles): ours 0.593, 0.591,
+    0.568, 0.490 (0.6-4.2 km to 18.2-146 km); same-input ridge 0.447, 0.444, 0.279,
+    0.045; IDW 0.294, 0.126, -0.004, 0.047. The nonlinear model's advantage is largest
+    where interpolation fails. Distance also tracks rurality, so this is "farther and
+    more rural", not distance alone.
+  - *Caveats:* one seed; settings tuned on MIND (D11); HGI's self-supervised training
+    saw every tract's POIs, held-out ones included (no labels): transductive
+    pretraining, to be stated wherever this is reported.
+  - *Runs (on S3):* the evaluation above; its CV runs `20261201-031408-poi_distance_hgi-
+    99bc84` (ridge, same input), `20261201-033932-ridge-split-b8c24c` (MIND ridge),
+    `20261201-034402-idw-5865aa` (IDW), and the reference `…0206b0`.
 
 ## D. Representative points
 

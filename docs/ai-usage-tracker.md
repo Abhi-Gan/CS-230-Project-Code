@@ -421,3 +421,12 @@ Claude Code should automatically track AI usage for us to disclose here:
   drafted D16's result entry by the rules fixed beforehand: seed stability passes (tau
   0.87), no dims-vs-smoothness relation (Spearman -0.06, interval spans 0), #20's control
   passes. Claude also drafted the #52/#47 issue comments.
+
+## 2026-11-30 — Claude (Opus 5.5, claude.ai), Cathy
+
+- #49's one-time held-out-PUMA evaluation: Cathy ran `run_heldout_eval.sh --final` on
+  `cs-230-gpu` from main (`3e8abb5`) after the team confirmed the setup. Claude checked the
+  run against the plan reviewed beforehand, read it by D9's fixed rule (criterion (iv)
+  met: ours beats all three baselines on the bootstrap and in all four regions), and
+  drafted D9's result entry, the issue comment and the report text. Nothing chosen after
+  seeing the result.
