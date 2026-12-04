@@ -164,6 +164,9 @@ def main():
     p.add_argument("--hidden", default="512,512",
                    help="hidden layer widths (512,512: chosen by the 1-SE capacity sweep, D11)")
     p.add_argument("--dim", type=int, default=128, help="embedding width D (D2)")
+    p.add_argument("--single-head", action="store_true",
+                   help="train one head at --dim only, no nested ladder (D1's "
+                        "fixed-size, non-Matryoshka baseline)")
     p.add_argument("--dropout", type=float, default=0.3, help="(0.3: tuning sweep, D11)")
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-2, help="(1e-2: tuning sweep, D11)")
@@ -201,6 +204,9 @@ def main():
 
     if args.gamma <= 0:
         sys.exit("--gamma must be positive")
+    if args.single_head and args.full_info:
+        p.error("--single-head (a one-head Matryoshka ladder at --dim) and --full-info "
+                "(no bottleneck at all) are different baselines; pick one")
     if args.holdout_family is not None:
         if args.full_info:
             p.error("--holdout-family needs the Matryoshka embedding and its probes; the "
@@ -234,9 +240,9 @@ def main():
     import mlp as M  # imports TensorFlow (slow), so after argument checks
     import tensorflow as tf
     import keras
-    ladder = tuple(m for m in M.LADDER if m <= args.dim)
-    if args.dim not in ladder:
+    if args.dim not in M.LADDER:
         sys.exit(f"--dim must be a ladder width {M.LADDER}")
+    ladder = (args.dim,) if args.single_head else tuple(m for m in M.LADDER if m <= args.dim)
     settings = dict(width=args.width, gamma=args.gamma, scale_fn=scale_fn, hidden=hidden,
                     dim=args.dim, ladder=ladder, dropout=args.dropout, lr=args.lr,
                     weight_decay=args.weight_decay, batch_size=args.batch_size,
