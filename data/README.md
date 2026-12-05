@@ -1,10 +1,17 @@
 # Data
 
-Data isn't committed to GitHub. Instead, we will [load data on S3](https://github.com/Abhi-Gan/CS-230-Project-Code/issues/7). 
+Data isn't committed to GitHub: everything under `data/` except this file is gitignored.
+Every file here is either downloaded from a public source or built by a script in `src/`.
 
-The training data exists on S3 at `s3://cs-230-data/processed/`
-
-Note: if you are running AWS commands on your laptop instead of through an EC2 instance itself, you will need to authenticate your credentials. For more information on AWS Setup see [`docs/AWS-Setup.md`](../docs/AWS-Setup.md#local-cli-access-for-commands-outside-of-ec2).
+- **Without access to the team's bucket** (anyone outside the team): build it from public
+  sources, in the order given in
+  [Reproducing from public sources](../README.md#reproducing-from-public-sources-no-aws-needed)
+  in the root README. The table under [Data Generation](#data-generation) below lists what
+  each `src/data_retrieval/` script reads and writes.
+- **Team members:** the built data is in the team's private S3 bucket at
+  `s3://cs-230-data/processed/` ([issue #7](https://github.com/Abhi-Gan/CS-230-Project-Code/issues/7));
+  see [Download from S3](#download-from-s3). On a laptop rather than EC2, authenticate first
+  ([`docs/AWS-Setup.md`](../docs/AWS-Setup.md#local-cli-access-for-commands-outside-of-ec2)).
 
 ## Data Organization
 The data folder is organized into the following subfolders:
@@ -22,6 +29,15 @@ The data folder is organized into the following subfolders:
   - `mind_embeddings_dryrun/` - test output of `build_mind_cache.py --limit`/`--dry-run`; not for training
   - `splits/` - train/valid/test split assignment: held-out PUMAs, buffer and
     PUMA-grouped CV folds from `build_splits.py` (issue #34)
+  - `target_analysis/` - per-target reliability, pruning flags, loss-weight variants and
+    Moran's I (`analyze_targets.py`; D12, D16)
+  - `mind_embeddings_bg/` - the multi-point (block-group) MIND cache (`build_multipoint_cache.py`;
+    tested and not adopted, D10)
+  - `poi_distance_features/` - POI-distance features from Overture Places (`src/modeling/build_poi_cache.py`)
+  - `hgi_graphs/` - per-state POI graphs for HGI (`src/modeling/build_hgi_graphs.py`)
+  - `poi_hgi_combined/` - the final model's input: POI-distance features + HGI-64, 286-d
+    (`src/modeling/build_combined_cache.py`)
+  - `*_dryrun/` folders - output of `--dry-run`/`--limit` test runs; never train on them
 - `processed-small/` - fast-iteration subset of `processed/` (`build_small_subset.py`),
   mirroring the same layout; also uploaded to S3 at `s3://cs-230-data/processed-small/`
   so teammates don't each have to regenerate it locally
@@ -31,7 +47,7 @@ The data folder is organized into the following subfolders:
 
 
 ## Download from S3
-We don't always need to regenerate the data.
+Team members don't need to regenerate the data.
 
 Download the data from the S3 bucket into the `data/processed` subfolder of this repository with the following commands:
 ```bash
@@ -40,8 +56,16 @@ aws s3 cp s3://cs-230-data/processed/ data/processed/ --recursive
 
 ### Raw inputs for HGI
 
-From the repository root on EC2, download both files to the paths expected by
-[the HGI graph builder](../src/modeling/README.md#hgi-tract-embeddings-on-ec2):
+Both files are public. Outside the team, create them directly:
+
+- `places_conus.parquet` is written by `src/modeling/build_poi_cache.py`, which pulls Overture
+  Places from Overture's public S3 bucket with DuckDB (no team credentials needed). Pass
+  `--release 2026-11-18.0` to match our data; the default is the latest release.
+- `cb_2024_us_tract_500k.zip` is the Census Bureau's file at
+  `https://www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_tract_500k.zip`.
+
+Team members can instead download our copies, from the repository root on EC2, to the
+paths expected by [the HGI graph builder](../src/modeling/README.md#hgi-tract-embeddings-on-ec2):
 
 ```bash
 mkdir -p data/raw/overture_poi data/raw/ref
@@ -59,7 +83,9 @@ aws s3 cp s3://cs-230-data/raw/ref/cb_2024_us_tract_500k.zip \
 
 ## Data Generation
 
-All scripts live in `src/data_retrieval/`. Run them in this order:
+The scripts below live in `src/data_retrieval/`. Run them in this order. (The final model's
+input then needs three more steps in `src/modeling/`: `build_poi_cache.py`,
+`run_hgi_training.sh` and `build_combined_cache.py`; see the root README.)
 
 | Order | Script | Reads | Writes |
 |---|---|---|---|
@@ -100,10 +126,8 @@ checked, and the training loader trusts a report only for that exact file.
 `mind_embeddings_dryrun/` holds `--limit`/`--dry-run` test output; don't train on it.
 
 ## Upload to Cloud (S3)
-To upload a folder from terminal to S3, run the following commands:
+Team members: to upload a folder from a terminal to the team bucket, run:
 ```bash
 aws s3 cp data/processed/ s3://cs-230-data/processed/ --recursive
 ```
-
-![alt text](../docs-assets/image.png)
 

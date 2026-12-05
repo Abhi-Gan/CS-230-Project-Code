@@ -430,3 +430,35 @@ Claude Code should automatically track AI usage for us to disclose here:
   met: ours beats all three baselines on the bootstrap and in all four regions), and
   drafted D9's result entry, the issue comment and the report text. Nothing chosen after
   seeing the result.
+
+## 2026-12-04 — Claude (Opus 5.5, claude.ai), Cathy
+
+- Public-release preparation, reviewed by Cathy. Claude read every doc and the code they
+  describe, installed `requirements.txt` in a fresh Python 3.12 venv, and ran all 10
+  non-TensorFlow test suites (197 tests, all passing) before changing anything.
+- Removed from the public tree: copies of Ed forum posts (other students' names,
+  course-internal links), the course template zips, raw chat screenshots, a stale S3
+  screenshot, and an unused screenshot showing a teammate's IP address. Redacted the AWS
+  account ID, username and ARN in four console screenshots and in `docs/AWS-Setup.md`
+  (now placeholders, marked as team infrastructure).
+- Rewrote `README.md` (problem, held-out result with caveats, the switch from MIND to
+  POI + HGI-64, model, pipeline, quickstart, reproduction from public sources with the
+  commands taken from the job scripts, status, conventions, sources). Added
+  `docs/glossary.md`; rewrote `docs/README.md` as a reading order; added `context/README.md`.
+  Fixed stale content checked against the code: `data-inventory.md` A1's family list
+  (contradicted `TABLES` in `acs_slice.py` and D13), its "provisional" and "not yet decided"
+  notes, `design-decisions.md`'s "D1-D11" header, and `data/README.md`'s folder list and
+  S3-only instructions. Verified the HGI citation and its reference code's license (MIT)
+  against the paper's record and the repository.
+- Added `src/modeling/build_combined_cache.py`, the script form of the notebook cell that
+  built the final model's 286-d input, and `test_combined_cache.py` (8 tests: equal to the
+  notebook's code copied verbatim, the refusals, overwrite protection, `--compare`, a load
+  through `data.load_dataset()`). Mutation-tested: 9 deliberate breaks, all caught; one
+  (dropping the float32 cast) first went unnoticed, which led to an added all-float16 case.
+- Found while verifying the README: the POI and HGI feature code (`build_poi_cache.py`,
+  `build_hgi_graphs.py`, `train_hgi.py`) has no tests; the README now says so rather
+  than claiming every component is tested.
+- Checks after the edits: all 11 suites pass (205 tests); every relative link and anchor
+  in the markdown resolves; no invisible-Unicode characters in the touched files. Not
+  verified here: `test_mlp.py` (TensorFlow), the Mermaid diagram's rendering on GitHub,
+  anonymous access to Overture's bucket, the git history and the GitHub issues.

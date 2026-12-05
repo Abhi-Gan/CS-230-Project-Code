@@ -1,23 +1,29 @@
 # AWS Setup
-We will use AWS for running training jobs and storing preprocessed data ([`data/README.md`](../data/README.md)).
 
-This setup makes some modifications to the [suggested setup from Ed](https://docs.google.com/document/d/1VaSA4zlzKftwRTF6uFVVi7tIYKcM5ND72wALlWN-Dsw/edit?tab=t.0) for ease-of-use.
+**Team infrastructure.** The team ran GPU jobs on EC2 and kept data and run outputs in a
+private S3 bucket (`s3://cs-230-data`). You don't need any of this to use the repo: every
+input can be rebuilt from public sources, as described in
+[Reproducing from public sources](../README.md#reproducing-from-public-sources-no-aws-needed)
+in the root README. These notes are kept because the job scripts (`run_*.sh`) assume this
+setup, and they work for anyone with their own AWS account and bucket. Account-specific
+values are shown as placeholders: `<ACCOUNT_ID>`, `<IAM_USER>`.
 
+The setup follows the course's AWS guide, with a few changes for ease of use.
 
 ## Account Organization
-Abhinav created a new AWS root user account for this project. From this account, he created an IAM user which all 3 of us can freely log in as (has most, but not all admin permissions that the root user account has). 
-
-We will use the IAM user credentials to sign into the AWS console, and authenticate ourselves for AWS commands run via bash.
+The project has its own AWS account. Its root user created one IAM user that the team
+shares, with most but not all of the root user's permissions. That IAM user's credentials
+are used to sign into the console and to authenticate AWS commands run from a terminal.
 
 ## Logging into the AWS Console
-We sign in as the IAM user with arn `arn:aws:iam::290303514171:user/cs-230-main` ([source](https://github.com/Abhi-Gan/CS-230-Project-Code/issues/5#issuecomment-6510375122)).
+Sign in as the IAM user (`arn:aws:iam::<ACCOUNT_ID>:user/<IAM_USER>`):
 
 ```
-Account ID: 290303514171
-IAM username: cs-230-main
-Password: Ask Abhi
+Account ID: <ACCOUNT_ID>
+IAM username: <IAM_USER>
+Password: from the team's account administrator
 ```
-<img src="../docs-assets/aws-login.png" alt="Description" width="200">
+<img src="../docs-assets/aws-login.png" alt="IAM user sign-in page" width="200">
 
 From here you can use the search bar to find services like S3 and EC2.
 
@@ -38,9 +44,9 @@ aws sts get-caller-identity --profile cs230
 Expected output:
 ```
 {
-    "UserId": "AIDAUHF3QCY5SR6IDCVDT",
-    "Account": "290303514171",
-    "Arn": "arn:aws:iam::290303514171:user/cs-230-main"
+    "UserId": "<IAM_USER_ID>",
+    "Account": "<ACCOUNT_ID>",
+    "Arn": "arn:aws:iam::<ACCOUNT_ID>:user/<IAM_USER>"
 }
 ```
 
@@ -56,23 +62,22 @@ Note: we don't need this authentication setup when running commands from EC2, if
 
 Region: **US West (Oregon) / us-west-2** — our GPU quota request and account setup are scoped there.
 
-1. Log into the AWS Console as `cs-230-main` and switch the region selector (top right) to **US West (Oregon)**.
+1. Log into the AWS Console as the IAM user and switch the region selector (top right) to **US West (Oregon)**.
 2. EC2 → **Launch instance**.
    - AMI: Amazon Linux 2023 for quick tests, or the Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 24.04) for real GPU training.
-    <img src="../docs-assets/ami-selection.png" alt="Description" width="800">
+    <img src="../docs-assets/ami-selection.png" alt="AWS console screenshot" width="800">
    - Instance type: `t3.micro` for testing, `g4dn.xlarge` for real training (needs the GPU quota increase approved first — see Ed's AWS guide, Section 1).
 
-   - Key pair: reuse `cs230-poc` (RSA, `.pem`).
+   - Key pair: the team's existing RSA key pair (`.pem`), or create one.
 
-   - Security group: select existing security group `launch-wizard-1` (inbound SSH (port 22), source "Anywhere").
+   - Security group: inbound SSH (port 22) from your own IP address only ("My IP"), as the
+     course guide recommends. Update the source if your IP changes.
 
-    <!-- <img src="../docs-assets/network-settings.png" alt="Description" width="800"> -->
-
-   - Under **Advanced details → IAM instance profile**, select `ec2-s3-access`. Don't skip this — without it, any `aws s3` command on the instance fails with `Unable to locate credentials`.
-   <img src="../docs-assets/iam-instance-profile.png" alt="Description" width="800">
+   - Under **Advanced details → IAM instance profile**, select the instance profile that grants S3 access to the team bucket (ours is named `ec2-s3-access`). Don't skip this — without it, any `aws s3` command on the instance fails with `Unable to locate credentials`.
+   <img src="../docs-assets/iam-instance-profile.png" alt="AWS console screenshot" width="800">
 
 3. Wait until the state is "Running" and status checks pass, then connect
-<img src="../docs-assets/connect-instance.png" alt="Description" width="800">
+<img src="../docs-assets/connect-instance.png" alt="AWS console screenshot" width="800">
 
 4. Run the one-time environment setup:
    ```bash
@@ -91,7 +96,7 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
    # on a GPU instance (g4dn.xlarge) only -- adds CUDA/cuDNN (several GB)
    pip install -r requirements-gpu.txt
    ```
-   - `git clone` on this private repo prompts for a username + password — use a GitHub [fine-grained personal access token](https://github.com/settings/personal-access-tokens) (Contents: Read-only, scoped to just this repo) as the password, not your actual GitHub password.
+   - If the repo is private, `git clone` prompts for a username + password — use a GitHub [fine-grained personal access token](https://github.com/settings/personal-access-tokens) (Contents: Read-only, scoped to just this repo) as the password, not your actual GitHub password.
    - `requirements.txt` pins `geopandas==1.2.0`, which needs Python ≥3.11 — that's why we use `python3.12` above instead of the system default `python3`.
    - Skip `requirements-gpu.txt` on a `t3.micro` or anything without an NVIDIA GPU — there's no pip marker for "has a GPU", so this can't be automatic, and installing it anyway just wastes bandwidth and disk space (this is also what causes `/tmp` to fill up and large downloads to fail partway through, since `/tmp` is a small RAM-backed filesystem; if you need more working space on a GPU instance, set `export TMPDIR=~/tmp` after `mkdir -p ~/tmp` first).
 
@@ -115,7 +120,7 @@ Via the console, connect to an existing EC2 instance. Make sure to select an ins
 
 2. Run the job inside `tmux` so it survives a dropped connection, chaining a
    shutdown onto the end with `;` (not `&&`) so the instance stops itself
-   regardless of success or failure. To run the [proof-of-concept pipeline](../README.md#proof-of-concept) for what it does):
+   regardless of success or failure. To run the [proof-of-concept pipeline](../README.md#for-team-members-aws) (`src/poc/`, a toy end-to-end test of EC2 and S3):
    ```bash
    tmux new -s poc
    src/poc/run_poc.sh ; sudo shutdown -h now
@@ -144,4 +149,4 @@ Via the console, connect to an existing EC2 instance. Make sure to select an ins
    repo clone, venv, and dependencies, so the next run doesn't redo that
    setup); only terminate once you're done with an instance entirely and
    everything you need is already pushed to S3.
-<img src="../docs-assets/stop-instance.png" alt="Description" width="800">
+<img src="../docs-assets/stop-instance.png" alt="AWS console screenshot" width="800">

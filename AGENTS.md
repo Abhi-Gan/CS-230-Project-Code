@@ -4,7 +4,8 @@
 At the start of every session, read the following:
 1) [`README.md`](/README.md) to understand how the project is organized.
 2) [`AGENTS.md` (current file)](/AGENTS.md) for specific instructions for AI assistants. Read the [AI policy](/AGENTS.md#ai-policy).
-3) Be aware that `context/` contains additional files that may be useful for you to know as additional context.
+3) [`docs/glossary.md`](/docs/glossary.md) for the decision IDs (D1-D17, U1-U6) and terms used throughout the docs and code comments.
+4) Be aware that `context/` contains the submitted proposal and milestone reports, which may be useful as additional context.
 
 ## AI Policy
 

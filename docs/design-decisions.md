@@ -1,8 +1,14 @@
 # Design decisions
 
-Migrated from the Overleaf `notes/design_choices.tex` doc. Decision IDs (D1-D11) match
-the numbering used there and in commit/PR references. Still-open decisions are tracked
-as GitHub issues (see "Unaddressed decisions" references below), not in this file.
+Migrated from the team's design notes. D1-D11 keep the numbering used there and in
+commit/PR references; D12-D17 were added here. Still-open decisions are tracked as GitHub
+issues, not in this file. New to the project? Read the [Summary](#summary) table, then
+any entry it points you to; [`glossary.md`](glossary.md) explains the IDs (D, U, A-F,
+C) and terms such as fold buffer, headline variable and dims-to-90%.
+
+Each entry lists the options considered, the choice and why, and, where it has run, the
+result. Results are recorded with their run ids; the runs themselves are in the team's
+S3 bucket.
 
 **Global rule.** Every model and design choice below uses only training tracts
 (outside the held-out PUMAs and their buffers, see U4), validation folds (PUMA-grouped

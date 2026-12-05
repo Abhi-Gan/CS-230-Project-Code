@@ -1,6 +1,12 @@
 # Modeling
 
-Training-data loading, baselines, the buffer correlogram and the Matryoshka MLP.
+Training-data loading, baselines, the input features (POI-distance, HGI), the buffer
+correlogram, the Matryoshka MLP, its analyses and the held-out evaluation.
+
+Many scripts default to MIND (`--input-kind mind`), the project's original input. The final
+model instead uses `--input-kind raw` with the combined POI-distance + HGI-64 cache: see
+[HGI tract embeddings](#hgi-tract-embeddings-on-ec2) and, for the exact command, the root
+README. Terms and IDs (D1-D17, U5, ...) are in [`docs/glossary.md`](../../docs/glossary.md).
 
 (Keep the folder name: the repo's `.gitignore` excludes any directory named `models/`,
 `runs/`, `artifacts/` or `outputs/`, so a folder called `src/models/` would silently
@@ -17,6 +23,10 @@ never be committed.)
 | `buffer_correlogram.py` | Chooses U4's buffer k (`build_splits.py --buffer-k`) from D8's out-of-fold residuals (#28) |
 | `mlp.py` | The Matryoshka MLP (D1, D2, D7); fits on the split file's fit tracts and stops early on its stop tracts (D14) |
 | `run_mlp.py` | Trains it on the split file's folds and scores the embedding with ridge probes (U5), like the baseline; `--train-targets` picks the training-target variant (D12(b); default `main`, the pruned design); `--input-kind` is `mind` (default), `hgi`, or `raw` (any other flat cache, e.g. a hand-built combined one -- width read from the cache's own array, no MIND-style chunk penalty); `--holdout-family F` is a held-out-family rotation (D17: F gets loss weight 0 but stays scored) |
+| `build_poi_cache.py` | POI-distance features from Overture Places, pulled with DuckDB off Overture's public bucket: per category, log1p of the mean km to a tract's 3 nearest places (222 features); also caches the raw national pull (`data/raw/overture_poi/places_conus.parquet`) that the HGI graph builder reads |
+| `build_hgi_graphs.py`, `train_hgi.py`, `run_hgi_training.sh` | HGI: per-state POI graphs, the self-supervised encoder, and the job that builds, trains and exports one vector per tract (see [HGI tract embeddings](#hgi-tract-embeddings-on-ec2)) |
+| `build_combined_cache.py` | Concatenates feature caches (same tracts, aligned by GEOID) into one flat cache: POI-distance + HGI-64 is the final model's 286-d input. Script form of the notebook cell that first built it; `--compare` checks an existing cache against it |
+| `run_training.sh`, `run_capacity_sweep.sh`, `run_transfer_d17.sh`, `run_heldout_eval.sh` | Unattended EC2 jobs that chain the scripts above and upload `data/runs/` to the team's S3 bucket (each is described in its section below). Outside the team, run the Python scripts they call directly |
 | `predict_tracts.py` | Per-tract predictions for a finished `run_mlp.py` run (error maps, area/density correlation, worst-case tracts) -- reuses the run's own saved checkpoints and `mlp.py`'s `predict()`, so it can't drift from what the run actually did |
 | `run_common.py` | What both runners share: the evaluation set, loss weights, and per-fold rows from the split file |
 | `target_variants.py` | The main design, each variant's loss weights and the evaluation set, from `src/data_retrieval/analyze_targets.py`'s output for the same split |
@@ -34,6 +44,7 @@ never be committed.)
 | `test_compare_runs.py` | Offline tests of the paired comparison against a hand computation |
 | `test_transfer.py` | Offline tests of `transfer_report.py` (every number against a hand computation, every refusal) and of the held-out loss weights; no TensorFlow |
 | `heldout_eval.py` | The one-time held-out-PUMA evaluation (D9, #49), the only code that reads the held-out targets: each method's settings from its own CV run, one refit on the whole training pool, scored once; paired PUMA-block bootstrap and the 3-of-4-regions rule against ridge on the same input, chunked ridge on full MIND and IDW. `--check` verifies everything without reading a held-out target |
+| `test_combined_cache.py` | Offline tests of `build_combined_cache.py`: equal to the notebook cell it replaces, the refusals, overwrite protection, `--compare`, and an end-to-end load through `data.load_dataset()`; no TensorFlow, seconds |
 | `test_heldout.py` | Offline tests of `heldout_eval.py` and `ridge_cp.fit_predict` (against `oof_predictions` and a direct solve; never reads the prediction rows' targets), the bootstrap against a reference loop, the verdict rule, the selections, the refusals; no TensorFlow |
 
 ## Before a run
@@ -478,15 +489,24 @@ during the attention-pooling step (default 131,072 -- lower it if a wider embedd
 out of memory). Use `compare_inputs.py --a <MIND run> --b <HGI run>` for paired scores at
 the shared prefix widths after both runs finish on the same buffered folds.
 
-**Combining POI-distance and HGI.** The two caches can be concatenated into one flat
-feature vector (geoid-aligned, same tracts) and scored with either `run_poi_baseline.py`
-(plain ridge -- it accepts any cache with a `kind` in its manifest, not just
-POI-distance's own) or `run_mlp.py --input-kind raw` (the Matryoshka MLP on any flat
-cache; unlike `--input-kind hgi` it doesn't need a `train_hgi.py`-style manifest, and
-reads the input width straight from the cache's own array). See
-`src/notebooks/hgi_vs_poi_pertarget.ipynb` for how the combined cache is built and the
-full comparison -- at width 64, the combined cache through the Matryoshka MLP is the
-strongest result in that notebook.
+**Combining POI-distance and HGI (the final model's input).** `build_combined_cache.py`
+concatenates the two caches into one flat feature vector (GEOID-aligned, same tracts),
+POI-distance first:
+
+    cd src/modeling
+    python build_combined_cache.py \
+        --cache ../../data/processed/poi_distance_features/poi_cache.npz \
+        --cache ../../data/runs/<HGI job id>/embeddings/hgi_cache.npz
+    # writes data/processed/poi_hgi_combined/combined_cache.npz (refuses to overwrite)
+
+The team's cache (`s3://cs-230-data/processed/poi_hgi_combined/combined_cache.npz`) was
+built by the notebook cell this script replaces; to confirm they match, run the same
+command with `--compare <that file>`. It compares the arrays, not the file's SHA-256, which
+differs on every write. Score the cache with `run_poi_baseline.py` (plain ridge; it accepts
+any cache with a `kind` in its manifest) or `run_mlp.py --input-kind raw` (the Matryoshka
+MLP on any flat cache, input width read from the cache itself). The full comparison of
+inputs is in `src/notebooks/hgi_vs_poi_pertarget.ipynb`: at width 64, the combined cache
+through the Matryoshka MLP is the strongest result there.
 
 The adaptation follows [Huang et al.](https://doi.org/10.1016/j.isprsjprs.2022.11.021)
 and the [HGI reference code](https://github.com/RightBank/HGI). It uses Overture basic
@@ -534,6 +554,7 @@ final model's checkpoint, `run_info.json`.
     python test_transfer.py        # transfer_report.py's numbers and refusals
     python test_dims_to_90.py      # dims_to_90.py, seconds
     python test_heldout.py         # heldout_eval.py's statistics, selections and refusals
+    python test_combined_cache.py  # build_combined_cache.py, seconds
 
 Offline, about a minute each (`test_mlp.py` four or five); they write only to a temporary folder. The central test (R1)
 compares every R^2 against a direct solve on the actual rows. Each guard was also checked

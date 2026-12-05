@@ -13,13 +13,17 @@ moment work progresses.
 - **Source:** Census API, `api.census.gov/data/2024/acs/acs5`; 48 contiguous states +
   DC; estimates (E), MOEs (M) and annotations. All 26 tables confirmed present in the
   2024 release.
-- **Contents** (family assignments: Option B, the ACS Data Profiles, D13):
-  - Demographics and households: B01001, B03002, B05002, B11001, B11016, C16002
-  - Housing and built environment: B25002, B25003, B25024, B25034, B25041, B25044,
-    B08301, B08303
-  - Economic outcomes: B15003, B19001, B19013, B23025, C17002, C24010, B27010
-  - Housing costs (family to decide): B25063, B25064, B25075, B25077
+- **Contents** (family assignments: Option B, the ACS Data Profiles, D13; the source of
+  truth is `TABLES` in `src/data_retrieval/acs_slice.py`):
+  - Demographics (DP02/DP05; 7 tables): B01001, B03002, B05002, B11001, B11016, C16002,
+    B15003
+  - Economic (DP03; 8 tables): B08301, B08303, B19001, B19013, B23025, C17002, C24010,
+    B27010
+  - Housing (DP04; 10 tables, plus the derived population density): B25002, B25003,
+    B25024, B25034, B25041, B25044, B25063, B25064, B25075, B25077
   - Flag only, not a target: B26001 (group-quarters population)
+  - Before D13, a provisional assignment put commuting (B08301, B08303) in housing,
+    educational attainment (B15003) in economic, and left housing costs undecided.
 - **Used for:** training targets (leaf cells and medians); headline variables;
   reliability and noise ceiling (MOEs); tract flags; numerator of population density.
 - **Caveats:** keep GEOID as an 11-character string; Connecticut tracts carry 2022
@@ -162,7 +166,8 @@ moment work progresses.
     and evaluate on (82,708 tracts)
 - **Points file:** `tract_points.csv` (GEOID, latitude, longitude, point source,
   exclude flag) for every tract in the all file; the input to the MIND cache (C3).
-- **Exclusion rule** (provisional): exclude a tract if any of these holds:
+- **Exclusion rule** (used for every reported result; `acs_national.py --min-pop` and
+  `--keep-98xx` change it): exclude a tract if any of these holds:
   - zero land area (water-only)
   - ACS population below 50 (very small tracts, such as a single facility)
   - a 98xx special-land-use code (e.g. national parks, military installations,
@@ -183,9 +188,9 @@ moment work progresses.
   share = B26001 / total population, top- and bottom-coded medians, Connecticut).
 - **Masking:** a rate whose denominator is zero is missing, not zero (for example, rent
   bins in a tract with no renters). Small denominators stay in. Coded medians (A1) have
-  no SE and are left out of the noise ceiling. If the loss is weighted by SEs (not yet
-  decided; see U2), it needs a variance floor so that SE = 0 cannot give infinite
-  weight.
+  no SE and are left out of the noise ceiling. If the loss is ever weighted by SEs
+  (per-tract inverse-variance weighting is deferred, D12), it needs a variance floor so
+  that SE = 0 cannot give infinite weight.
 - **Known gaps:** 14 Suffolk County, NY tracts are absent from both files (ACS data
   suppressed by the Census Bureau), and 5 Connecticut water-only tracts lack Centers of
   Population and PUMA matches (excluded anyway). Details in E1.
@@ -261,6 +266,11 @@ moment work progresses.
 Both are detailed in the unassigned-items issues.
 
 ## E. National build results (`national_report.txt`)
+
+Recorded when the national build finished, before the split and family decisions. Some
+findings below refer to designs later replaced (locked test states, the provisional
+families); the decisions that replaced them are in
+[`design-decisions.md`](design-decisions.md) (D13, D14, D17).
 
 All 49 state-level areas (48 states and DC) completed: 83,763 tracts in the all file and
 82,708 in the filtered file (1,055 excluded). There are no duplicate GEOIDs, every table
