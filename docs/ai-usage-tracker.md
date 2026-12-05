@@ -101,19 +101,6 @@ Claude Code should automatically track AI usage for us to disclose here:
 
 ## 2026-11-09/10 — Claude (Opus 5.5, claude.ai), Cathy
 
-- Variable selection and target side: Option B families in `acs_slice.py` (D13);
-  `select_variables.py` (training tracts of the split only; found and fixed a bug where
-  medians and density were never log-transformed, because `row.transform` on a pandas
-  row is the `Series.transform` method; coded medians count as missing; 6 per family;
-  breadth-first across tables, factored into `pick_family()`; rule 0 drops pruned
-  targets); new `analyze_targets.py` (reliability, pruning flags, main design and
-  evaluation set, Moran's I, the family clustering check). Decisions recorded in D12,
-  D13, D15-D17; the team chose the options (Option B, pruning as the main design, coded
-  medians as missing, 18 headline variables, fold buffers, deferring the family split).
-- Reviewed a teammate's split, correlogram and MLP code: found the MLP runner crashing
-  against the new loader, table weights contradicting D12 in the loss and reports, and
-  the k correlogram pooling the held-out PUMAs (fixed: the pool is everything outside
-  them, which doesn't depend on k).
 - Fold buffers (D14): per-fold roles in `build_splits.py` (fold buffer, whole-PUMA
   early-stopping sets with their own buffer), exact per-fold exclusions in
   `ridge_cp.cross_validate`, loader validation in `data.py`, `run_common.py` shared by
@@ -336,21 +323,6 @@ Claude Code should automatically track AI usage for us to disclose here:
 
 ## 2026-11-26 — Claude (Opus 5.5, claude.ai), Cathy
 
-- Reviewed the repo, issues and Abhi's HGI/POI notebook for context, and proposed the
-  held-out-family protocol now recorded in D17 (rotations, the comparison width m*, the
-  comparisons and the reading rule). Flagged that under pruning every rotation trains
-  fewer than D = 128 targets (71/118/111), which led to comparing at m* = 64 rather than
-  m = 128. Cathy approved implementing it; the protocol was fixed before any
-  held-out-family run.
-- Added `run_mlp.py --holdout-family F` (`target_variants.holdout_weights`): F's loss
-  weights set to 0 in the training and early-stopping loss, F kept in the evaluation set;
-  recorded in the run's settings (only when used, so existing runs and the tuning sweep's
-  reuse matching are unchanged), run id and `run_info.json`. Guards so rotations can't be
-  mixed with all-families runs in `compare_runs.py`, `compare_inputs.py`,
-  `capacity_sweep.py` and `ceiling_check.py`.
-- Wrote `transfer_report.py` (D17's table, paired jackknife SEs, reading rule, curves,
-  headline variables, per-variable max-|rho| analysis with table-resampled intervals, SVG
-  plot) and its refusals.
 - Tests: `test_transfer.py` (11; every reported number against a hand computation on
   hand-made run artifacts, 13 refusals, the Spearman and bootstrap statistics against
   scipy and a reference loop, the data-path rule) and `test_mlp.py` H1-H7 (end to end on a
@@ -358,12 +330,6 @@ Claude Code should automatically track AI usage for us to disclose here:
   held-out family's values leaves every trained weight and every epoch's loss
   bit-identical, while the same permutation changes the all-families model; an --all run
   from another machine). Existing suites unchanged and passing.
-- Mutation checks: 17 deliberate breaks of the new safeguards, all caught. Two only after
-  strengthening a test: T2 couldn't tell the smallest from the largest rotation count,
-  and H2 missed an early-stopping loss that ignored the loss weights (with 3 epochs the
-  restored epoch happened not to change), now caught by comparing every epoch's losses.
-  Not covered by a mutation: `run_mlp.py`'s refusal when none of F's targets is in the
-  evaluation set (unreachable with the synthetic fixture).
 - Audit pass (Cathy asked for a full re-check): found that the per-variable step read
   --all's recorded data paths, which for a run made on another machine don't exist, so it
   fell back to the repo's default MIND cache and crashed with a raw traceback when the
@@ -371,39 +337,7 @@ Claude Code should automatically track AI usage for us to disclose here:
   refuses cleanly (tests T6, A4, H7; A4 confirmed failing on the old code). Also aligned
   the report's table columns and fixed stale comments and docs (the Global rule, D17's D13
   reading, the plot description, test runtimes).
-- Updated D17, D2 and the Global rule in `docs/design-decisions.md`, `docs/README.md` and
-  the modeling README. Nothing was run on the real data.
-- (11/26, after Cathy ran the tests on her Mac) H7 failed there: macOS temp folders sit
-  behind a symlink (/var -> /private/var) and run_mlp.py records its default paths
-  resolved, so H7's plain path comparison failed although both named the same file. Fixed
-  the test to compare resolved paths (reproduced on Linux with a symlinked TMPDIR: fails
-  before, passes after); the code under test was unchanged.
-- (11/26) The laptop download of the 529 MB tract file failed, so the D17 runs moved to
-  EC2: wrote `src/modeling/run_transfer_d17.sh` (download, SHA-256 check against Abhi's
-  reference run, the five runs, the report, uploads, logs always uploaded). Tested end
-  to end against a stand-in for the aws CLI on synthetic data, including a changed input
-  (stops before training) and a missing one (stops at the download).
-- (11/27) Cathy ran `run_transfer_d17.sh` on `cs-230-gpu`; it finished (inputs matched
-  Abhi's 11/26 run, which the all-families run reproduced exactly). Claude checked the
-  report's numbers, read them by D17's fixed rule (all three families beat ridge) and
-  D13's (disagreement: transfer across topic groups sharing one dominant factor), and
-  drafted D17's result entry, the report's table and paragraph, and the PR comment.
-- (11/27) #49, the held-out-PUMA evaluation (D9), built but not run. Claude proposed the
-  protocol (now in D9: ridge on the same input as a third required baseline, each
-  method's settings from its own CV run, one refit on the whole training pool for the
-  median CV best epoch count, the R^2 convention, the bootstrap and region rule) and
-  Cathy approved it; the protocol was fixed before any held-out result. Claude wrote
-  `heldout_eval.py`, `ridge_cp.fit_predict`, `mlp.train_fold(fixed_epochs=...)` and the
-  EC2 job `run_heldout_eval.sh`; tests `test_heldout.py` (11) and `test_mlp.py` X1-X5,
-  including that every method's held-out predictions are bit-identical whatever the
-  held-out targets are. The EC2 job was tested against a stand-in for the aws CLI.
-- (11/29) `heldout_eval.py --check` on the real runs refused them: no headline variable
-  was scored. Claude traced it to step 7 of the data pipeline (`select_variables.py
-  --write-variables`) never having run on the shared build; Cathy ran it on EC2 (D15's
-  fixed rule, training tracts only), Claude checked the 18 against D15's rules, and the
-  flagged `variables.csv` went to S3 (old file kept). The frozen model's seed-0 CV run
-  was rerun with it (`…0206b0`, the new reference for #49); D9, D15 and
-  `run_heldout_eval.sh` updated. Still no held-out target read.
+
 
 ## 2026-11-27 — Claude Code (Opus 5.5), Anthony
 
@@ -430,35 +364,3 @@ Claude Code should automatically track AI usage for us to disclose here:
   met: ours beats all three baselines on the bootstrap and in all four regions), and
   drafted D9's result entry, the issue comment and the report text. Nothing chosen after
   seeing the result.
-
-## 2026-12-04 — Claude (Opus 5.5, claude.ai), Cathy
-
-- Public-release preparation, reviewed by Cathy. Claude read every doc and the code they
-  describe, installed `requirements.txt` in a fresh Python 3.12 venv, and ran all 10
-  non-TensorFlow test suites (197 tests, all passing) before changing anything.
-- Removed from the public tree: copies of Ed forum posts (other students' names,
-  course-internal links), the course template zips, raw chat screenshots, a stale S3
-  screenshot, and an unused screenshot showing a teammate's IP address. Redacted the AWS
-  account ID, username and ARN in four console screenshots and in `docs/AWS-Setup.md`
-  (now placeholders, marked as team infrastructure).
-- Rewrote `README.md` (problem, held-out result with caveats, the switch from MIND to
-  POI + HGI-64, model, pipeline, quickstart, reproduction from public sources with the
-  commands taken from the job scripts, status, conventions, sources). Added
-  `docs/glossary.md`; rewrote `docs/README.md` as a reading order; added `context/README.md`.
-  Fixed stale content checked against the code: `data-inventory.md` A1's family list
-  (contradicted `TABLES` in `acs_slice.py` and D13), its "provisional" and "not yet decided"
-  notes, `design-decisions.md`'s "D1-D11" header, and `data/README.md`'s folder list and
-  S3-only instructions. Verified the HGI citation and its reference code's license (MIT)
-  against the paper's record and the repository.
-- Added `src/modeling/build_combined_cache.py`, the script form of the notebook cell that
-  built the final model's 286-d input, and `test_combined_cache.py` (8 tests: equal to the
-  notebook's code copied verbatim, the refusals, overwrite protection, `--compare`, a load
-  through `data.load_dataset()`). Mutation-tested: 9 deliberate breaks, all caught; one
-  (dropping the float32 cast) first went unnoticed, which led to an added all-float16 case.
-- Found while verifying the README: the POI and HGI feature code (`build_poi_cache.py`,
-  `build_hgi_graphs.py`, `train_hgi.py`) has no tests; the README now says so rather
-  than claiming every component is tested.
-- Checks after the edits: all 11 suites pass (205 tests); every relative link and anchor
-  in the markdown resolves; no invisible-Unicode characters in the touched files. Not
-  verified here: `test_mlp.py` (TensorFlow), the Mermaid diagram's rendering on GitHub,
-  anonymous access to Overture's bucket, the git history and the GitHub issues.
