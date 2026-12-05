@@ -1,4 +1,4 @@
-# Matryoshka Socioeconomic Embeddings: Adjustable-Size Neural Representations of U.S. Human Geography
+# Nested Embeddings for Socioeconomic Targets: Matryoshka-style Neural Representations of U.S. Human Geography
 
 This project learns a compact, **nested ("Matryoshka") embedding of every census tract in
 the contiguous US**. The first *m* dimensions of the embedding, for any *m* from 1 to 128,
@@ -102,7 +102,7 @@ flowchart LR
 ## Quickstart: install and run the tests (no data needed)
 
 ```bash
-git clone https://github.com/Abhi-Gan/CS-230-Project-Code.git && cd CS-230-Project-Code
+git clone https://github.com/Abhi-Gan/nest.git && cd nest
 python3.12 -m venv .venv && source .venv/bin/activate   # geopandas 1.2 needs Python >= 3.11
 pip install -r requirements.txt
 
