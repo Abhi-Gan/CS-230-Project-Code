@@ -356,6 +356,15 @@ Claude Code should automatically track AI usage for us to disclose here:
   0.87), no dims-vs-smoothness relation (Spearman -0.06, interval spans 0), #20's control
   passes. Claude also drafted the #52/#47 issue comments.
 
+## 2026-11-29 — Codex, Abhi
+
+- Related-work research: compared Esri's published geodemographic autoencoder and
+  downstream evaluation examples with our supervised ACS prediction, buffered PUMA
+  splits, and held-out ACS target-family experiments. Checked the project methods
+  and documented run status against the repository. Sources: [Esri model
+  documentation](https://doc.arcgis.com/en/pretrained-models/latest/vector/concepts-of-usa-geodemographic-embeddings.htm)
+  and [downstream examples](https://doc.arcgis.com/en/pretrained-models/latest/vector/using-usa-geodemographic-embeddings.htm).
+
 ## 2026-11-30 — Claude (Opus 5.5, claude.ai), Cathy
 
 - #49's one-time held-out-PUMA evaluation: Cathy ran `run_heldout_eval.sh --final` on
@@ -364,3 +373,24 @@ Claude Code should automatically track AI usage for us to disclose here:
   met: ours beats all three baselines on the bootstrap and in all four regions), and
   drafted D9's result entry, the issue comment and the report text. Nothing chosen after
   seeing the result.
+
+## 2026-11-30 — Codex, Abhi
+
+- Related-work research: compared our HGI implementation and buffered ACS/validation
+  results with the [S2Vec paper](https://arxiv.org/abs/2504.16942) (source data,
+  spatial units, self-supervised objectives, and geographic holdout protocols) and
+  with the POI roles in [CartoVec](https://arxiv.org/abs/2610.17190) and
+  [POI-guided satellite representation learning](https://fi.ee.tsinghua.edu.cn/public/publications/cce23448-9b8b-11ec-bf50-0242ac120002.pdf)
+  as possible matches for the model name SatVec. Used the same-probe POI-distance
+  comparison to assess the evidence for HGI's contribution, and distinguished measured
+  HGI results from hypotheses about comparative performance. No head-to-head
+  experiment was run.
+
+## 2026-12-01 — Codex, Abhi
+
+- Final-report writing assistance: reviewed the draft introduction against the CS230
+  template, identified organization and clarity problems, and proposed a tighter
+  four-paragraph revision organized around motivation, the representation gap, an
+  explicit input/model/output description, and the headline results. The project
+  claims, numerical results, analysis, and conclusions remain the team's own and
+  require team verification before submission.
