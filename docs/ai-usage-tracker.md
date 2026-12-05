@@ -442,19 +442,15 @@ Claude Code should automatically track AI usage for us to disclose here:
 
 ## 2026-11-30 — Codex, Abhi
 
-- Related-work research: compared our HGI implementation and buffered ACS results
-  with the [S2Vec paper](https://arxiv.org/abs/2504.16942), including source data,
-  spatial units, self-supervised objectives, and geographic holdout protocols.
-  Used the same-probe POI-distance comparison to assess the evidence for HGI's
-  contribution. No head-to-head experiment was run.
-
-## 2026-11-30 — Codex, Abhi
-
-- Related-work research: checked our HGI implementation and buffered validation
-  results against the POI roles in [CartoVec](https://arxiv.org/abs/2610.17190)
-  and [POI-guided satellite representation learning](https://fi.ee.tsinghua.edu.cn/public/publications/cce23448-9b8b-11ec-bf50-0242ac120002.pdf)
-  as possible matches for the model name SatVec. Distinguished measured HGI results
-  from hypotheses about comparative performance.
+- Related-work research: compared our HGI implementation and buffered ACS/validation
+  results with the [S2Vec paper](https://arxiv.org/abs/2504.16942) (source data,
+  spatial units, self-supervised objectives, and geographic holdout protocols) and
+  with the POI roles in [CartoVec](https://arxiv.org/abs/2610.17190) and
+  [POI-guided satellite representation learning](https://fi.ee.tsinghua.edu.cn/public/publications/cce23448-9b8b-11ec-bf50-0242ac120002.pdf)
+  as possible matches for the model name SatVec. Used the same-probe POI-distance
+  comparison to assess the evidence for HGI's contribution, and distinguished measured
+  HGI results from hypotheses about comparative performance. No head-to-head
+  experiment was run.
 
 ## 2026-12-01 — Codex, Abhi
 
