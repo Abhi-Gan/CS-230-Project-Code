@@ -9,7 +9,7 @@ Every file here is either downloaded from a public source or built by a script i
   in the root README. The table under [Data Generation](#data-generation) below lists what
   each `src/data_retrieval/` script reads and writes.
 - **Team members:** the built data is in the team's private S3 bucket at
-  `s3://cs-230-data/processed/` ([issue #7](https://github.com/Abhi-Gan/CS-230-Project-Code/issues/7));
+  `s3://cs-230-data/processed/` ([issue #7](https://github.com/Abhi-Gan/nest/issues/7));
   see [Download from S3](#download-from-s3). On a laptop rather than EC2, authenticate first
   ([`docs/AWS-Setup.md`](../docs/AWS-Setup.md#local-cli-access-for-commands-outside-of-ec2)).
 

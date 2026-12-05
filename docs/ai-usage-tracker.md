@@ -77,7 +77,6 @@ Claude Code should automatically track AI usage for us to disclose here:
 - Regenerated `data/processed-small/splits/` and `data/processed/splits/`
   with the rewritten `build_splits.py`.
 
-
 ## 2026-11-09 — Claude Code (Opus 5.5), Anthony
 
 - U4 buffer k (#28): wrote the residual-correlogram analysis that picks
@@ -337,7 +336,6 @@ Claude Code should automatically track AI usage for us to disclose here:
   refuses cleanly (tests T6, A4, H7; A4 confirmed failing on the old code). Also aligned
   the report's table columns and fixed stale comments and docs (the Global rule, D17's D13
   reading, the plot description, test runtimes).
-
 
 ## 2026-11-27 — Claude Code (Opus 5.5), Anthony
 

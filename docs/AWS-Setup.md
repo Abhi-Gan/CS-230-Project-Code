@@ -86,9 +86,9 @@ Region: **US West (Oregon) / us-west-2** — our GPU quota request and account s
    sudo apt-get install -y git tmux python3.12 python3.12-venv # ubuntu
    # linux: sudo dnf install -y git tmux python3.12
    # install repo - requires git login
-   git clone https://github.com/Abhi-Gan/CS-230-Project-Code.git
+   git clone https://github.com/Abhi-Gan/nest.git
    # setup virtual environment
-   cd CS-230-Project-Code
+   cd nest
    python3.12 -m venv .venv && source .venv/bin/activate
    # install python dependencies
    pip install --upgrade pip
@@ -109,7 +109,7 @@ Via the console, connect to an existing EC2 instance. Make sure to select an ins
 
 1. If necessary, download any new changes to the code and dependencies:
    ```bash
-   cd CS-230-Project-Code
+   cd nest
    git pull origin main
    source .venv/bin/activate
    pip install --upgrade pip

@@ -13,7 +13,7 @@ says what each one means and where it is defined.
 | **C1-C4** | Datasets we build: tract files, `variables.csv`, MIND cache, split file | `data-inventory.md` |
 | **D1-D2 in the data inventory** | Optional datasets (section D of the inventory). **Not** design decisions D1 and D2 | `data-inventory.md` |
 | **E1-E3** | Findings from the national ACS build | `data-inventory.md` |
-| **#NN** | A GitHub issue or pull request | [Issues](https://github.com/Abhi-Gan/CS-230-Project-Code/issues) |
+| **#NN** | A GitHub issue or pull request | [Issues](https://github.com/Abhi-Gan/nest/issues) |
 | **RQ1-RQ3** | Research questions: (1) which attributes are captured at which embedding sizes; (2) whether census supervision beats general Earth embeddings at equal size; (3) whether the embedding transfers to held-out variables and held-out places | Proposal, `context/submitted_reports/` |
 | **Criteria (i)-(iv)** | Success criteria: (i) beat PCA and reduced-rank regression at equal size; (ii) lose little to fixed-size models; (iii) order variables by the dimensions they need, robust to spatial autocorrelation; (iv) generalize geographically, revised in D9 to "beat the size-free baselines on held-out PUMAs" | Proposal; D9, D16 |
 | **R1, E3b, H1-H7, X1-X5, K1-K7, ...** | Labels of individual test cases inside the `test_*.py` files | The test files |

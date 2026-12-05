@@ -21,4 +21,4 @@ Reference:
 
 Per-script usage lives next to the code: [`src/data_retrieval/README.md`](../src/data_retrieval/README.md)
 and [`src/modeling/README.md`](../src/modeling/README.md). Still-open decisions and work items
-are [GitHub issues](https://github.com/Abhi-Gan/CS-230-Project-Code/issues), not docs.
+are [GitHub issues](https://github.com/Abhi-Gan/nest/issues), not docs.
